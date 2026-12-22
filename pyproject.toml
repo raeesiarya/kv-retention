@@ -13,7 +13,7 @@ dependencies = [
 # data (estimators, bootstrap, simulation, figures) must work without it.
 gpu = [
     "torch>=2.4",
-    "transformers>=4.46",
+    "transformers>=5.27",
     "accelerate>=1.0",
     "datasets>=3.0",
 ]

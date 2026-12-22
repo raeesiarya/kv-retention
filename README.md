@@ -6,7 +6,7 @@ The context of an LLM agent grows with every tool response. To save GPU memory, 
 
 The proposal is the specification for this repository and is kept in its own repository: [proposal](https://github.com/raeesiarya/Auditing-KV-Cache-Retention-in-Agentic-Large-Language-Model-Serving).
 
-**Status:** the recorder for agent trajectories is implemented and tested without a GPU. No trajectories are recorded yet, and the measurement itself is not implemented.
+**Status:** the recorder for agent trajectories is implemented and tested without a GPU. No trajectories are recorded yet, since that needs a GPU. A recorded step can be replayed under the four conditions. The states and the estimators are not implemented.
 
 ## Measurement
 
@@ -80,7 +80,8 @@ The repository uses [uv](https://docs.astral.sh/uv/).
 git submodule update --init   # external code in third_party/
 uv sync               # measurement code and tests, no GPU needed
 uv sync --extra gpu   # adds torch and transformers, for the GPU machines
-uv run pytest
+uv run pytest                      # skips the replay tests, which need torch
+uv run --extra gpu pytest          # all of them, on the CPU
 uv run ruff check .
 uv run --group agents pytest -m local_model   # real agents with a 0.5B model, no CUDA
 ```
@@ -117,6 +118,22 @@ uv run python -m kv_retention.trajectories.check RUN
 - The time of a tool call is the time between two model calls and includes the overhead of the harness.
 - The gpt-oss agent of BrowseComp-Plus uses the Responses API, for which vLLM returns no token ids. The proxy sends its requests as chat completions.
 - mini-swe-agent compacts the context by default. `configs/swebench.yaml` turns this off.
+
+## Replaying a step
+
+```bash
+uv run --extra gpu python -m kv_retention.measure.replay data/trajectories/RUN/TASK --step 3 --draws 4
+```
+
+This generates the output of a step under `New`, `Text`, `Kv` and `Full` with shared noise, and prints the actions, the agreement with `Full` (Eq. 4) and the token-level agreement (Eq. 5). `replay_step` in `kv_retention.measure.replay` does the same for any set of conditions. Conventions:
+
+- The cache `κ_i(U)` comes from a forward pass over the tokens of `U` alone, at their original positions. `Kv` is the cache of `Full` without the entries of `O_t`.
+- The attention window of gpt-oss (128 tokens in every second layer) is measured in original positions, as in AKV.
+- `q_j` follows the order of vLLM: penalties, temperature, `min_p`, `top_k`, `top_p`. The repetition penalty sees the visible tokens `V` and the output. Otherwise it would pass information about `O_t` around the cache.
+- `Full` is generated again and not taken from the recording, which was sampled with other noise.
+- Tool calls are compared by name and arguments, as JSON with sorted keys. White space is removed at the ends of strings only.
+- Answers are compared on the field `Exact Answer`, which the prompt of BrowseComp-Plus asks for, normalized as in the evaluation of SQuAD.
+- An output without a valid action is the action `malformed`. For mini-swe-agent this includes every output without a tool call.
 
 ## Roadmap
 
