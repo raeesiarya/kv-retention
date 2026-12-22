@@ -10,7 +10,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # Needed on the GPU machines only. The measurement code that runs on recorded
-# data (estimators, bootstrap, simulation, figures) must work without it.
+# data (estimators, bootstrap, figures) must work without it.
 gpu = [
     "torch>=2.4",
     "transformers>=5.27",

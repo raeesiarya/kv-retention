@@ -53,6 +53,17 @@ def matches(a: list, b: list) -> float:
     return (equal.sum() - np.trace(equal)) / (len(a) * (len(a) - 1))
 
 
+def restore_error(step: dict, key: str = "actions") -> tuple[float, float]:
+    """ν(t), the share of draws in which Text and Kv give different actions (Eq. 11), and
+    half the squared distance between their distributions, which chance does not inflate."""
+    text, kv = ([json.dumps(x) for x in step["conditions"][n][key]] for n in ("text", "kv"))
+    nu = float(np.mean([a != b for a, b in zip(text, kv, strict=True)]))
+    if len(kv) < 2:
+        return nu, float("nan")
+    own = (matches(text, text) + matches(kv, kv)) / 2
+    return nu, float(own - matches(text, kv))
+
+
 def step_values(step: dict) -> dict[str, float]:
     """What one step contributes to every sum."""
     conditions = step["conditions"]
@@ -72,6 +83,11 @@ def step_values(step: dict) -> dict[str, float]:
         shares = state_distribution(four)
         values |= {prefix + s: z for s, z in zip(STATES, shares, strict=True)}
         values |= {f"{prefix}E_{name}": x.mean() for name, x in agreement.items()}
+    for prefix, key in (("", "actions"), ("tool_", "tools")):
+        values[f"{prefix}nu"], distance = restore_error(step, key)
+        if len(e["full"]) > 1:
+            values[f"{prefix}nu_distance"] = distance
+
     if len(e["full"]) > 1:
         for prefix, key in (("", "actions"), ("tool_", "tools")):
             drawn = {name: [json.dumps(x) for x in c[key]] for name, c in conditions.items()}

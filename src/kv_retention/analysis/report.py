@@ -153,6 +153,7 @@ def main() -> None:
         "States, for the same action": STATES,
         "States, for the same tool": [f"tool_{name}" for name in STATES],
         "Distribution of the action against Full": DISTRIBUTIONS,
+        "Restoring by causal prefill": ("nu", "nu_distance", "tool_nu", "tool_nu_distance"),
         "Deviations of the calibration": ("epsilon", "eta", "delta", "position_change"),
         "Memory": ("gamma", "pi_old", "pi_old_without_harness", "phi_first", "phi_lasting"),
         "Depth and location": [n for n in result["estimates"] if n.startswith(prefixes)],

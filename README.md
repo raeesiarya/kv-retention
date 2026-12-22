@@ -6,7 +6,7 @@ The context of an LLM agent grows with every tool response. To save GPU memory, 
 
 The proposal is the specification for this repository and is kept in its own repository: [proposal](https://github.com/raeesiarya/Auditing-KV-Cache-Retention-in-Agentic-Large-Language-Model-Serving).
 
-**Status:** the recorder for agent trajectories is implemented and tested without a GPU. No trajectories are recorded yet, since that needs a GPU. A recorded step can be replayed under the four conditions. The measurement of the states, of depth and of location, with the calibration checks, is implemented and tested with small models. There are no results yet.
+**Status:** the recorder for agent trajectories is implemented and tested without a GPU. No trajectories are recorded yet, since that needs a GPU. A recorded step can be replayed under the four conditions. The measurement of the states, of depth and of location, with the calibration checks, and of the restore error are implemented and tested with small models. Nothing has been measured on a serving system. There are no results yet.
 
 ## Measurement
 
@@ -28,7 +28,7 @@ All conditions generate under shared Gumbel noise, so their outputs differ only 
 | latent | the cache of those messages, computed with the old tool responses in view |
 | raw | the old tool responses themselves |
 
-On top of the states, the project measures how many old tool responses a raw action needs (depth), where in the cache the latent information sits (location), and what the result means for serving systems: the error of restoring an evicted cache by causal prefill, a trace-driven replay of the retention policies of Continuum, ThunderAgent and MORI, and the cost of fetching from host memory.
+On top of the states, the project measures how many old tool responses a raw action needs (depth), where in the cache the latent information sits (location), and what the result means for serving systems: the error of restoring an evicted cache by causal prefill, and its cost on real serving systems.
 
 Trajectories come from SWE-bench Verified and BrowseComp-Plus, with Qwen2.5-7B-Instruct-1M and gpt-oss-20b, and gpt-oss-120b where compute allows.
 
@@ -42,7 +42,7 @@ src/kv_retention/
   actions/        normalizing an output to its action
   measure/        agreement, states, depth, location, estimators
   calibration/    the five calibration checks
-  serving/        restore error, policy replay, memory tiers
+  serving/        size of the KV cache
   analysis/       tables and figures
 third_party/      external repositories, pinned as git submodules
 configs/          experiment configurations
@@ -59,10 +59,10 @@ This repository does not start from zero. The agents, benchmarks, models and ser
 | Path | Upstream | License | Used for |
 | --- | --- | --- | --- |
 | `third_party/BrowseComp-Plus` | [texttron/BrowseComp-Plus](https://github.com/texttron/BrowseComp-Plus) | MIT | The search agent and the retriever over the fixed corpus: `search_agent/qwen_client.py`, `search_agent/oss_client.py`, `searcher/` |
-| `third_party/AKV` | [thu-nics/AKV](https://github.com/thu-nics/AKV) | Apache-2.0 | The official code of Cache Engineering. Reference for the drop operation and its policies (`akv/agent/policies/`), token layout per chat message for Qwen and gpt-oss (`akv/agent/policies/utils/`), and the serving system for comparison (`akv/system/`, a patch on SGLang) |
-| `third_party/ThunderAgent` | [ThunderAgent-org/ThunderAgent](https://github.com/ThunderAgent-org/ThunderAgent) | MIT | Retention policy for the replay: `ThunderAgent/scheduler/router.py` |
-| `third_party/vllm-continuum` | [Hanchenli/vllm-continuum](https://github.com/Hanchenli/vllm-continuum) | Apache-2.0 | Continuum's pin logic for the replay: `vllm/v1/core/estimate_with_func.py`, `vllm/v1/core/sched/request_queue.py`. This preview pins a cache for a fixed 2 s and leaves out the time-to-live estimation of the paper, which is implemented here from the paper |
-| `third_party/mori` | [cblmemo/mori](https://github.com/cblmemo/mori) | none | MORI's policy for the replay: `ThunderAgent/ThunderAgent/scheduler/router.py`. The repository has no license, so it is read as a reference and no code is taken from it |
+| `third_party/AKV` | [thu-nics/AKV](https://github.com/thu-nics/AKV) | Apache-2.0 | The official code of Cache Engineering. Reference for the drop operation and its policies (`akv/agent/policies/`), token layout per chat message for Qwen and gpt-oss (`akv/agent/policies/utils/`), and the serving system for the measurements (`akv/system/`, a patch on SGLang) |
+| `third_party/ThunderAgent` | [ThunderAgent-org/ThunderAgent](https://github.com/ThunderAgent-org/ThunderAgent) | MIT | Serving system to be measured |
+| `third_party/vllm-continuum` | [Hanchenli/vllm-continuum](https://github.com/Hanchenli/vllm-continuum) | Apache-2.0 | Serving system to be measured. This preview pins a cache for a fixed 2 s and leaves out the time-to-live estimation of the paper |
+| `third_party/mori` | [cblmemo/mori](https://github.com/cblmemo/mori) | none | Reference only. The repository has no license, so it is not run and no code is taken from it |
 
 Used without a submodule:
 
@@ -70,7 +70,7 @@ Used without a submodule:
 - The BrowseComp-Plus [dataset](https://huggingface.co/datasets/Tevatron/browsecomp-plus)
 - The models [Qwen2.5-7B-Instruct-1M](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-1M) and [gpt-oss-20b](https://huggingface.co/openai/gpt-oss-20b), run with Hugging Face `transformers`
 
-Written here, because no public code provides it: caches under restricted attention and the four conditions, generation under shared noise, the states, depth and location, the calibration checks, and the simulator that replays the three policies. The three serving systems are not run. Their eviction decisions are ported to the simulator.
+Written here, because no public code provides it: caches under restricted attention and the four conditions, generation under shared noise, the states, depth and location, and the calibration checks.
 
 ## Setup
 
@@ -171,6 +171,15 @@ The same run measures these at every step with old tool responses. `--analyses` 
 - **Mixed caches.** `near_32` keeps the cache of `Kv` for the agent's tokens up to 32 tokens after a tool response and takes the others from `Text`; `far_32` is the opposite. `upper_25` keeps it in the layers above the lowest 25 %, `lower_25` in those below. For gpt-oss, `full_layers` and `window_layers` separate the two kinds of attention. `gain_*` is the agreement above `Text`, and `recovered_*` its share of the gain of `Kv`.
 
 `kv_retention.calibration.known` also checks tasks of known depth, with the needed table in the 1st, 2nd or 4th latest old response.
+
+## Consequences for serving systems
+
+The report above includes the restore error (Eq. 11). `nu` is how often `Text` and `Kv` give different actions, so how often a causal prefill instead of an exact restore changes the action. `nu_distance` compares their distributions, which chance does not inflate.
+
+Everything else about serving is to be measured on real servers, and none of it is implemented yet:
+
+- **AKV:** the time of an exact restore against a causal prefill, and agents that run with and without drops (solved tasks, latency, throughput). It is built on SGLang and supports both gpt-oss and Qwen3 MoE. The same steps are also to be replayed there, as a check of the replay here.
+- **ThunderAgent and Continuum:** evictions, latency and throughput, with the code of their authors.
 
 ## Roadmap
 

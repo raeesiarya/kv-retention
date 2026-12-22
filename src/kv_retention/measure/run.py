@@ -32,6 +32,7 @@ from kv_retention.cache.conditions import (
 )
 from kv_retention.calibration.controls import control_conditions
 from kv_retention.measure.replay import load_model, replay_step
+from kv_retention.serving.memory import kv_bytes_per_token
 from kv_retention.trajectories.models import MODELS, Model
 from kv_retention.trajectories.partition import Source
 from kv_retention.trajectories.store import (
@@ -141,6 +142,7 @@ def measure_run(
     run = run.resolve()
     answers = not run.name.startswith("swebench")
     versions = {"torch": torch.__version__, "transformers": transformers.__version__}
+    text_config = model.config.get_text_config()
     config = {
         "run": str(run),
         "model": model.config._name_or_path,
@@ -152,10 +154,10 @@ def measure_run(
         "max_tokens": max_tokens,
         "context_limit": context_limit,
         "analyses": sorted(analyses),
+        "kv_bytes_per_token": kv_bytes_per_token(text_config),
         "versions": versions | {"python": platform.python_version()},
     }
     _start(out, config)
-    text_config = model.config.get_text_config()
     layer_types = getattr(text_config, "layer_types", None)
     layer_types = layer_types or ["full_attention"] * text_config.num_hidden_layers
     directories = trajectory_directories(run)[shard[0] :: shard[1]]

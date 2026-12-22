@@ -10,6 +10,7 @@ from kv_retention.measure.estimators import (
     depth_of_draws,
     estimate,
     matches,
+    restore_error,
     state_distribution,
     violates_nesting,
 )
@@ -163,6 +164,17 @@ def test_distance_by_hand():
     assert (values["distance_new"], values["overlap_new"]) == (0, 1)
     assert values["tool_distance_text"] == 0
     assert "distance_kv" not in estimate([make_step("a", [1], [1], [1])])["estimates"]
+
+
+def test_restore_error_by_hand():
+    step = with_actions(make_step("a", *[[0, 0, 0]] * 3), text="abb", kv="aab")
+    nu, distance = restore_error(step)
+    assert nu == pytest.approx(1 / 3)
+    # Each repeats an action in 1 of 3 pairs, and 2 of the 6 pairs between them are equal.
+    assert distance == pytest.approx(1 / 3 - 2 / 6)
+    values = estimate([step])["estimates"]
+    assert values["nu"]["estimate"] == nu and values["tool_nu"]["estimate"] == 0
+    assert values["nu_distance"]["estimate"] == pytest.approx(distance)
 
 
 def test_distance_is_not_misled_by_chance_disagreement():
