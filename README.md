@@ -66,7 +66,7 @@ This repository does not start from zero. The agents, benchmarks, models and ser
 
 Used without a submodule:
 
-- SWE-bench Verified ([dataset](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified), [harness](https://github.com/SWE-bench/SWE-bench)) with an existing agent harness. The proposal names none; [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) is the candidate and is settled in #1
+- SWE-bench Verified ([dataset](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified), [harness](https://github.com/SWE-bench/SWE-bench)) with an existing agent harness. The proposal names none; [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) is used
 - The BrowseComp-Plus [dataset](https://huggingface.co/datasets/Tevatron/browsecomp-plus)
 - The models [Qwen2.5-7B-Instruct-1M](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-1M) and [gpt-oss-20b](https://huggingface.co/openai/gpt-oss-20b), run with Hugging Face `transformers`
 
@@ -88,11 +88,8 @@ uv run ruff check .
 
 The work is tracked in the issues, in this order:
 
-1. Record agent trajectories with existing agents and benchmarks (#1)
-2. KV caches under restricted attention and the four conditions (#2)
-3. Coupled generation and agreement on the action (#3)
-4. Calibration checks (#4)
-5. Main measurement: states and estimators (#5)
-6. Depth and location of the dependence (#6)
-7. Consequences for serving systems: port the three retention policies to a simulator (#7)
-8. Figures, tables and paper (#8)
+1. Record agent trajectories (#1)
+2. Replay one step under the four conditions (#2)
+3. Measure the states (#5)
+4. Depth and location (#6)
+5. Consequences for serving systems (#7)
