@@ -10,11 +10,3 @@
 	path = third_party/ThunderAgent
 	url = https://github.com/ThunderAgent-org/ThunderAgent.git
 	shallow = true
-[submodule "third_party/vllm-continuum"]
-	path = third_party/vllm-continuum
-	url = https://github.com/Hanchenli/vllm-continuum.git
-	shallow = true
-[submodule "third_party/mori"]
-	path = third_party/mori
-	url = https://github.com/cblmemo/mori.git
-	shallow = true
