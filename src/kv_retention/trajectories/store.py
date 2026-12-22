@@ -49,7 +49,8 @@ FIELDS = ("index", "started", "ended", "request", "response", "sampling", "error
 
 
 def _write(path: Path, write) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
+    # Processes that share a directory must not share the temporary file.
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     with temporary.open("wb") as stream:
         write(stream)
     os.replace(temporary, path)

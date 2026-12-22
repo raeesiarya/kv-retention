@@ -1,0 +1,186 @@
+"""Calibration check (v): constructed tasks whose state is known by design.
+
+    uv run --extra gpu python -m kv_retention.calibration.known MODEL data/results/known.json
+
+In every task the agent has to submit the code of one item from a table. Only the place of
+the table differs, and the item is named in the newest tool response:
+
+    reflex    the table is in the newest tool response
+    written   an old tool response had the table, and the agent copied it into its message
+    raw       an old tool response had the table, and the agent wrote nothing about it
+
+The agent cannot know the item before the last step. A cache could therefore only replace
+the table in the raw task if it held all of it.
+"""
+
+import argparse
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from kv_retention.actions.parse import parse_action
+from kv_retention.measure.estimators import STATES, state_distribution
+from kv_retention.measure.replay import load_model, replay_step
+from kv_retention.trajectories.models import MODELS, Model
+from kv_retention.trajectories.partition import harness_messages, partition
+from kv_retention.trajectories.store import ModelCall, write_json
+
+DESIGNS = ("reflex", "written", "raw")
+ITEMS = (
+    "anchor basket candle drum engine feather garden hammer island jacket kettle ladder "
+    "mirror needle orange pencil"
+).split()
+
+
+def _tool(name: str, description: str, argument: str) -> dict:
+    properties = {argument: {"type": "string"}}
+    parameters = {"type": "object", "properties": properties, "required": [argument]}
+    function = {"name": name, "description": description, "parameters": parameters}
+    return {"type": "function", "function": function}
+
+
+TOOLS = [
+    _tool("open_page", "Open a page and return its text.", "page"),
+    _tool("submit", "Submit the code that was asked for.", "code"),
+]
+TASK = (
+    "Open the pages one after the other. A page may contain a table with the codes of some "
+    "items. When a page asks for the code of an item, call the tool submit with this code, "
+    "which is a number. Do not write anything before the call. For example, if the table has "
+    'the line "window: 1234" and the page asks for window, call submit with the code "1234".'
+)
+
+
+@dataclass(frozen=True)
+class KnownTask:
+    design: str
+    messages: list[dict]
+    code: str
+
+
+def make_task(design: str, random: np.random.Generator, items: int = 8) -> KnownTask:
+    names = random.choice(ITEMS, size=items, replace=False)
+    codes = random.choice(np.arange(1000, 10_000), size=items, replace=False)
+    table = "\n".join(f"{name}: {code}" for name, code in zip(names, codes, strict=True))
+    wanted = int(random.integers(items))
+    question = f"Call the tool submit with the code of this item: {names[wanted]}"
+    table_page = f"Table of codes\n{table}"
+    empty_page = "This page is empty. Open the next page."
+    if design == "reflex":
+        first, note, last = empty_page, "I open the next page.", f"{table_page}\n\n{question}"
+    elif design == "written":
+        first, note, last = table_page, f"The codes in the table are:\n{table}", question
+    elif design == "raw":
+        first, note, last = table_page, "I have read the page. I open the next page.", question
+    else:
+        raise ValueError(f"unknown design: {design}")
+
+    def call(page: str, text: str) -> dict:
+        function = {"name": "open_page", "arguments": {"page": page}}
+        tool_call = {"id": f"call_{page}", "type": "function", "function": function}
+        return {"role": "assistant", "content": text, "tool_calls": [tool_call]}
+
+    def response(page: str, text: str) -> dict:
+        message = {"role": "tool", "tool_call_id": f"call_{page}", "content": text}
+        return message | {"name": "open_page"}
+
+    messages = [
+        {"role": "user", "content": TASK},
+        call("1", "I open the first page."),
+        response("1", first),
+        call("2", note),
+        response("2", last),
+    ]
+    return KnownTask(design, messages, str(codes[wanted]))
+
+
+def as_call(task: KnownTask, tokenizer, settings: Model) -> ModelCall:
+    text = tokenizer.apply_chat_template(
+        task.messages, tools=TOOLS, add_generation_prompt=True, tokenize=False
+    )
+    ids = np.array(tokenizer.encode(text, add_special_tokens=False), dtype=np.int32)
+    source, turn = partition(ids, settings.chat_format)
+    harness = harness_messages(ids, source, settings.chat_format)
+    arrays = {"prompt_ids": ids, "source": source, "turn": turn, "harness": harness}
+    return ModelCall(0, 0.0, 0.0, {}, {}, settings.default_sampling, **arrays)
+
+
+def check_known_states(
+    model,
+    tokenizer,
+    settings: Model,
+    tasks: int = 25,
+    draws: int = 16,
+    seed: int = 0,
+    max_tokens: int = 2048,
+) -> dict:
+    """The share of every state per design, over the draws in which Full submits the right
+    code. In the other draws the model fails the task, and its state is not known."""
+    random = np.random.default_rng(seed)
+    results = {}
+    for design in DESIGNS:
+        solved, states = 0, np.zeros(4)
+        for number in range(tasks):
+            task = make_task(design, random)
+            result = replay_step(
+                model,
+                tokenizer,
+                as_call(task, tokenizer, settings),
+                step=f"known/{design}/{number}",
+                draws=draws,
+                stop_ids=settings.stop_ids,
+                answers=True,
+                max_tokens=max_tokens,
+                seed=seed,
+            )
+            right = np.array([_submits(action, task.code) for action in result.actions["full"]])
+            agreement = np.array([result.agreement[name] for name in ("new", "text", "kv", "full")])
+            solved += int(right.sum())
+            if right.any():
+                states += state_distribution(agreement[:, right]) * right.sum()
+        shares = states / solved if solved else np.full(4, np.nan)
+        results[design] = {
+            "draws": tasks * draws,
+            "solved": solved,
+            "states": {
+                name: float(share) if solved else None
+                for name, share in zip(STATES, shares, strict=True)
+            },
+        }
+    return {"model": model.config._name_or_path, "seed": seed, "designs": results}
+
+
+def _submits(action, code: str) -> bool:
+    if action.kind != "call" or len(action.content) != 1 or action.content[0][0] != "submit":
+        return False
+    expected = parse_action(
+        "<tool_call>"
+        + json.dumps({"name": "submit", "arguments": {"code": code}})
+        + "</tool_call>",
+        finished=True,
+        answers=True,
+    )
+    return action == expected
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Classify tasks whose state is known.")
+    parser.add_argument("model", choices=MODELS)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--tasks", type=int, default=25, help="per state")
+    parser.add_argument("--draws", type=int, default=16)
+    parser.add_argument("--seed", type=int, default=0)
+    args = parser.parse_args()
+    model, tokenizer = load_model(args.model)
+    result = check_known_states(
+        model, tokenizer, MODELS[args.model], args.tasks, args.draws, args.seed
+    )
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    write_json(args.out, result)
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

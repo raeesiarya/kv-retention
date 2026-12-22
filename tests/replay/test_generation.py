@@ -10,7 +10,7 @@ from kv_retention.generation.coupled import (  # noqa: E402
     generate,
     token_agreement,
 )
-from kv_retention.generation.sampler import Sampler, Sampling, SharedNoise  # noqa: E402
+from kv_retention.generation.sampler import Sampler, Sampling, SharedNoise, splitmix64  # noqa: E402
 from kv_retention.measure.replay import replay_step  # noqa: E402
 from kv_retention.trajectories.store import ModelCall  # noqa: E402
 
@@ -22,9 +22,8 @@ SAMPLING = Sampling(temperature=0.7, top_p=0.9, top_k=20, repetition_penalty=1.1
 def probabilities(logits, prompt=(), output=(), **settings):
     logits = torch.tensor(logits)
     sampler = Sampler(Sampling(**settings), np.array(prompt, dtype=int), len(logits), "cpu")
-    for token in output:
-        sampler.accept(token)
-    return sampler.log_probabilities(logits).exp().numpy()
+    counts = torch.bincount(torch.tensor(output, dtype=torch.long), minlength=len(logits))
+    return sampler.log_probabilities(logits[None], counts[None].float())[0].exp().numpy()
 
 
 def softmax(values):
@@ -64,7 +63,7 @@ def test_coupling_keeps_the_marginal_distribution():
     noise = SharedNoise("step", 0, 4)
     log_p, log_q = (np.log(softmax(x)) for x in ([2, 1, -1, 0], [1.5, 1.4, -1, 0]))
     draws = 40_000
-    gumbel = np.stack([noise(b, 0) for b in range(draws)])
+    gumbel = noise(range(draws), 0).numpy()
     samples = {name: (gumbel + x).argmax(1) for name, x in (("p", log_p), ("q", log_q))}
     for name, x in (("p", log_p), ("q", log_q)):
         observed = np.bincount(samples[name], minlength=4) / draws
@@ -77,14 +76,37 @@ def test_coupling_keeps_the_marginal_distribution():
 
 def test_noise_depends_on_step_seed_draw_and_position():
     base = SharedNoise("a", 0, 5)
-    np.testing.assert_array_equal(base(1, 2), SharedNoise("a", 0, 5)(1, 2))
-    others = [base(1, 3), base(2, 2), SharedNoise("b", 0, 5)(1, 2), SharedNoise("a", 1, 5)(1, 2)]
-    assert all(not np.array_equal(base(1, 2), other) for other in others)
-    # Fixed values, so that a change of the generator is noticed.
-    np.testing.assert_allclose(base(0, 0)[:2], FIXED, rtol=1e-6)
+    both = base([1, 2], 2)
+    assert torch.equal(both[0], SharedNoise("a", 0, 5)([1], 2)[0])
+    others = [base([1], 3), both[1:], SharedNoise("b", 0, 5)([1], 2)]
+    others.append(SharedNoise("a", 1, 5)([1], 2))
+    assert all(not torch.equal(both[:1], other) for other in others)
 
 
-FIXED = [2.0465167, 0.08531043]
+def test_noise_is_standard_gumbel():
+    x = np.sort(SharedNoise("a", 0, 1_000_000)([0], 0)[0].double().numpy())
+    assert np.isfinite(x).all()
+    # Kolmogorov-Smirnov distance, 1.95 / sqrt(n) is its 99.9 % quantile
+    ranks = (np.arange(len(x)) + 0.5) / len(x)
+    assert np.abs(np.exp(-np.exp(-x)) - ranks).max() < 1.95 / np.sqrt(len(x))
+    # The upper tail decides which token is sampled.
+    for level in (8, 10):
+        expected = len(x) * -np.expm1(-np.exp(-level))
+        assert abs((x > level).sum() - expected) < 5 * np.sqrt(expected)
+
+
+def test_splitmix64():
+    # Reference values of the generator for the seeds 0 and 1234567
+    values = splitmix64(torch.tensor([0, 1234567]), 2)
+    unsigned = [[v % (1 << 64) for v in row] for row in values.tolist()]
+    assert unsigned[0] == [0xE220A8397B1DCDAF, 0x6E789E6AA1B965F4]
+    assert unsigned[1] == [6457827717110365317, 3203168211198807973]
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+def test_noise_is_the_same_on_a_gpu():
+    cpu, gpu = (SharedNoise("a", 0, 200_000, d)([3, 4], 7).cpu() for d in ("cpu", "mps"))
+    torch.testing.assert_close(cpu, gpu, rtol=1e-5, atol=1e-5)
 
 
 def full_state(model, prompt_ids):
@@ -96,25 +118,36 @@ def test_generation_follows_equation_3(model, prompt_ids):
     noise = SharedNoise("s", 0, VOCABULARY)
     state = full_state(model, prompt_ids)
     n = len(prompt_ids)
-    output = generate(state, prompt_ids, n, SAMPLING, noise, 1, (), 8)
+    output = generate(state, prompt_ids, n, SAMPLING, noise, [1], (), 8)[0]
     assert len(output) == 8 and len(state) == n
     # Without a cache, one full forward pass per token
     ids, sampler = prompt_ids.tolist(), Sampler(SAMPLING, prompt_ids, VOCABULARY, "cpu")
-    log_q = []
+    log_q, counts = [], torch.zeros(1, VOCABULARY)
     for m, token in enumerate(output):
         with torch.inference_mode():
             logits = model(input_ids=torch.tensor([ids])).logits[0, -1]
-        row = sampler.log_probabilities(logits)
-        assert token == int((row + torch.from_numpy(noise(1, m))).argmax())
+        row = sampler.log_probabilities(logits[None], counts)[0]
+        assert token == int((row + noise([1], m)[0]).argmax())
         log_q.append(float(row[token]))
         ids.append(token)
-        sampler.accept(token)
+        counts[0, token] += 1
     forced = forced_log_probabilities(state, prompt_ids, n, SAMPLING, output)
     np.testing.assert_allclose(forced, log_q, rtol=1e-4)
     # The state is as before, and generation stops at a stop token.
-    assert generate(state, prompt_ids, n, SAMPLING, noise, 1, (), 8) == output
-    stopped = generate(state, prompt_ids, n, SAMPLING, noise, 1, (output[2],), 8)
+    assert generate(state, prompt_ids, n, SAMPLING, noise, [1], (), 8) == [output]
+    stopped = generate(state, prompt_ids, n, SAMPLING, noise, [1], (output[2],), 8)[0]
     assert stopped == output[: output.index(output[2]) + 1]
+
+
+def test_draws_that_share_a_cache_do_not_see_each_other(model, prompt_ids):
+    noise = SharedNoise("s", 0, VOCABULARY)
+    state = full_state(model, prompt_ids)
+    arguments = (prompt_ids, len(prompt_ids), SAMPLING, noise)
+    stop = (3, 4, 5)  # the outputs end at different times
+    together = generate(state, *arguments, range(9), stop, 25)
+    assert len({len(output) for output in together}) > 2
+    assert together == [generate(state, *arguments, [b], stop, 25)[0] for b in range(9)]
+    assert len(state) == len(prompt_ids)
 
 
 def test_token_agreement():

@@ -56,40 +56,63 @@ def replay_step(
     if "full" not in names or len(set(names)) != len(names):
         raise ValueError("the conditions need distinct names, one of them 'full'")
     newest = call.source == Source.NEW_TOOL
-    first_position = len(call.prompt_ids)
     sampling = Sampling.from_recorded(call.sampling)
-    noise = SharedNoise(step, seed, model.config.vocab_size)
+    noise = SharedNoise(step, seed, model.config.vocab_size, model.device)
     result = Replay()
 
-    # Full comes first, because its outputs are forced on the other conditions.
-    full = next(c for c in conditions if c.name == "full")
-    others = [c for c in conditions if c.name != "full"]
-    log_q: dict[str, list[np.ndarray]] = {}
-    shared = [c for c in others if np.array_equal(c.computed_with, full.computed_with)]
-    rest = [c for c in others if not np.array_equal(c.computed_with, full.computed_with)]
-    for group in ([full, *shared], rest):
-        for condition, state in condition_states(model, call.prompt_ids, newest, group):
-            visible = call.prompt_ids[condition.visible]
-            result.outputs[condition.name] = [
-                generate(state, visible, first_position, sampling, noise, b, stop_ids, max_tokens)
-                for b in range(draws)
-            ]
-            log_q[condition.name] = [
-                forced_log_probabilities(state, visible, first_position, sampling, output)
-                for output in result.outputs["full"]
-            ]
+    # Full comes first, because its outputs are forced on the other conditions. Conditions
+    # that are the same computation at this step are computed once.
+    ordered = sorted(conditions, key=lambda c: c.name != "full")
+    distinct = {condition.key: condition for condition in reversed(ordered)}
+    computed = [c for c in ordered if distinct[c.key] is c]
+    outputs: dict[tuple, list[list[int]]] = {}
+    log_q: dict[tuple, list[np.ndarray]] = {}
+    for condition, state in condition_states(model, call.prompt_ids, newest, computed):
+        visible = call.prompt_ids[condition.visible]
+        first = int(condition.token_positions()[-1]) + 1
+        size = (draws + 1) // 2 if condition.rerun else draws
+        outputs[condition.key] = [
+            output
+            for start in range(0, draws, size)
+            for output in generate(
+                state,
+                visible,
+                first,
+                sampling,
+                noise,
+                range(start, min(start + size, draws)),
+                stop_ids,
+                max_tokens,
+            )
+        ]
+        log_q[condition.key] = [
+            forced_log_probabilities(state, visible, first, sampling, output)
+            for output in outputs[ordered[0].key]
+        ]
+    result.outputs = {c.name: outputs[c.key] for c in conditions}
 
     for name in names:
         result.actions[name] = [
             parse_action(tokenizer.decode(y), finished=y[-1] in stop_ids, answers=answers)
             for y in result.outputs[name]
         ]
+    keys = {condition.name: condition.key for condition in conditions}
     for name in names:
         pairs = zip(result.actions[name], result.actions["full"], strict=True)
         result.agreement[name] = [action == reference for action, reference in pairs]
-        pairs = zip(log_q[name], log_q["full"], strict=True)
+        pairs = zip(log_q[keys[name]], log_q[keys["full"]], strict=True)
         result.token_agreement[name] = [token_agreement(q, reference) for q, reference in pairs]
     return result
+
+
+def load_model(name: str):
+    """The model and its tokenizer, on the GPUs of the machine."""
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    model = AutoModelForCausalLM.from_pretrained(
+        name, dtype="auto", device_map="auto", attn_implementation=NAME
+    )
+    return model.eval(), AutoTokenizer.from_pretrained(name)
 
 
 def main() -> None:
@@ -101,18 +124,14 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args()
 
-    from transformers import AutoModelForCausalLM, AutoTokenizer
-
     run = args.trajectory.resolve().parent.name
     trajectory = load_trajectory(args.trajectory.resolve())
     call = trajectory.steps[args.step]
     name = call.request["model"]
-    model = AutoModelForCausalLM.from_pretrained(
-        name, dtype="auto", device_map="auto", attn_implementation=NAME
-    )
+    model, tokenizer = load_model(name)
     result = replay_step(
-        model.eval(),
-        AutoTokenizer.from_pretrained(name),
+        model,
+        tokenizer,
         call,
         step=f"{run}/{trajectory.task_id}/{call.index}",
         draws=args.draws,
