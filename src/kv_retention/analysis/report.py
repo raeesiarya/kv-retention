@@ -11,6 +11,7 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
+from kv_retention.cache.conditions import ORDER
 from kv_retention.measure.estimators import STATES, estimate
 from kv_retention.trajectories.store import write_json
 
@@ -22,6 +23,17 @@ LENGTH_BINS = (0, 4096, 8192, 16384, 32768, 65536)
 WARN_ERROR = 0.05
 WARN_KNOWN = 0.9
 WARN_SOLVED = 0.5
+
+
+DISTRIBUTIONS = [
+    f"{prefix}{quantity}"
+    for prefix in ("", "tool_")
+    for quantity in (
+        "self_full",
+        *(f"distance_{name}" for name in ORDER[:3]),
+        *(f"overlap_{name}" for name in ORDER[:3]),
+    )
+]
 
 
 def load_steps(results: Path) -> list[dict]:
@@ -140,6 +152,7 @@ def main() -> None:
     sections = {
         "States, for the same action": STATES,
         "States, for the same tool": [f"tool_{name}" for name in STATES],
+        "Distribution of the action against Full": DISTRIBUTIONS,
         "Deviations of the calibration": ("epsilon", "eta", "delta", "position_change"),
         "Memory": ("gamma", "pi_old", "pi_old_without_harness", "phi_first", "phi_lasting"),
         "Depth and location": [n for n in result["estimates"] if n.startswith(prefixes)],

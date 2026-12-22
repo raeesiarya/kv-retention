@@ -6,6 +6,8 @@ trajectories, because the steps of one trajectory are not independent, and only 
 add up the sums of the trajectories it draws.
 """
 
+import json
+
 import numpy as np
 
 from kv_retention.cache.conditions import ORDER
@@ -43,6 +45,14 @@ def depth_of_draws(agreement: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.argmax(agreement, axis=0), np.argmax(lasting, axis=0)
 
 
+def matches(a: list, b: list) -> float:
+    """How often two draws with independent noise give the same action: an unbiased estimate
+    of the sum of p(x) q(x) over all actions x. Pairs of the same draw share their noise
+    and are left out."""
+    equal = np.array([[x == y for y in b] for x in a])
+    return (equal.sum() - np.trace(equal)) / (len(a) * (len(a) - 1))
+
+
 def step_values(step: dict) -> dict[str, float]:
     """What one step contributes to every sum."""
     conditions = step["conditions"]
@@ -62,6 +72,12 @@ def step_values(step: dict) -> dict[str, float]:
         shares = state_distribution(four)
         values |= {prefix + s: z for s, z in zip(STATES, shares, strict=True)}
         values |= {f"{prefix}E_{name}": x.mean() for name, x in agreement.items()}
+    if len(e["full"]) > 1:
+        for prefix, key in (("", "actions"), ("tool_", "tools")):
+            drawn = {name: [json.dumps(x) for x in c[key]] for name, c in conditions.items()}
+            for name, actions in drawn.items():
+                values[f"{prefix}self_{name}"] = matches(actions, actions)
+                values[f"_{prefix}cross_{name}"] = matches(actions, drawn["full"])
     for name, condition in conditions.items():
         values[f"alpha_{name}"] = np.mean(condition["token_agreement"])
         malformed = [action[0] == "malformed" for action in condition["actions"]]
@@ -92,6 +108,16 @@ def derive(total: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     def ratio(a, b):
         """a / b where b is positive. Otherwise the ratio is undefined."""
         return np.divide(a, b, out=np.full(np.shape(b), np.nan), where=b > 1e-12)
+
+    # The distributions of the action under a condition and under Full, without the coupling
+    for prefix in ("", "tool_"):
+        for name in [
+            n.removeprefix(f"_{prefix}cross_") for n in mean if n.startswith(f"_{prefix}cross_")
+        ]:
+            own = (mean[f"{prefix}self_{name}"] + mean[f"{prefix}self_full"]) / 2
+            cross = mean[f"_{prefix}cross_{name}"]
+            result[f"{prefix}distance_{name}"] = own - cross
+            result[f"{prefix}overlap_{name}"] = ratio(cross, own)
 
     result["gamma"] = ratio(gain, 1 - mean["E_text"])  # Eq. 9
     result["pi_old"] = ratio(total["_old"], total["_tokens"])  # Eq. 10

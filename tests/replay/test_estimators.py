@@ -9,6 +9,7 @@ from kv_retention.measure.estimators import (
     STATES,
     depth_of_draws,
     estimate,
+    matches,
     state_distribution,
     violates_nesting,
 )
@@ -140,6 +141,47 @@ def test_same_tool_with_other_arguments():
     values = {k: v["estimate"] for k, v in estimate([step])["estimates"].items()}
     assert (values["reflex"], values["written"], values["raw"]) == (0, 0.5, 0.5)
     assert (values["tool_reflex"], values["tool_written"], values["tool_raw"]) == (0.5, 0.5, 0)
+
+
+def with_actions(step, **actions):
+    for name, drawn in actions.items():
+        step["conditions"][name]["actions"] = [["answer", x] for x in drawn]
+    return step
+
+
+def test_distance_by_hand():
+    assert matches(list("aab"), list("aab")) == pytest.approx(1 / 3)
+    assert matches(list("aab"), list("bba")) == pytest.approx(5 / 6 - 1 / 6)
+
+    step = make_step("a", [0, 0], [0, 0], [1, 1])
+    step = with_actions(step, full="aa", kv="aa", text="bb", new="ab")
+    values = {k: v["estimate"] for k, v in estimate([step])["estimates"].items()}
+    assert values["self_full"] == 1
+    assert (values["distance_kv"], values["overlap_kv"]) == (0, 1)
+    assert (values["distance_text"], values["overlap_text"]) == (1, 0)
+    # The estimate has no bias, but it is rough for two draws. The true distance is 0.25.
+    assert (values["distance_new"], values["overlap_new"]) == (0, 1)
+    assert values["tool_distance_text"] == 0
+    assert "distance_kv" not in estimate([make_step("a", [1], [1], [1])])["estimates"]
+
+
+def test_distance_is_not_misled_by_chance_disagreement():
+    """Kv has the distribution of Full with other noise, and Text has another one."""
+    random = np.random.default_rng(0)
+    steps = []
+    for i in range(600):
+        full, kv = (random.choice(list("abc"), 16, p=[0.5, 0.3, 0.2]) for _ in range(2))
+        text = random.choice(list("abd"), 16, p=[0.2, 0.3, 0.5])
+        e = [(x == full).astype(int).tolist() for x in (text, kv)]
+        step = make_step(str(i), [0] * 16, *e)
+        steps.append(with_actions(step, full=full, kv=kv, text=text))
+    values = estimate(steps, resamples=300)["estimates"]
+    assert values["E_kv"]["estimate"] == pytest.approx(0.38, abs=0.02)  # looks raw
+    assert values["raw"]["estimate"] > 0.4
+    assert values["distance_kv"]["estimate"] == pytest.approx(0, abs=0.01)
+    assert values["overlap_kv"]["estimate"] == pytest.approx(1, abs=0.03)
+    # Half of 0.3^2 + 0.2^2 + 0.5^2
+    assert values["distance_text"]["estimate"] == pytest.approx(0.19, abs=0.02)
 
 
 def test_depth_by_hand():
