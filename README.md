@@ -6,7 +6,7 @@ The context of an LLM agent grows with every tool response. To save GPU memory, 
 
 The proposal is the specification for this repository and is kept in its own repository: [proposal](https://github.com/raeesiarya/Auditing-KV-Cache-Retention-in-Agentic-Large-Language-Model-Serving).
 
-**Status:** the recorder for agent trajectories is implemented and tested without a GPU. No trajectories are recorded yet, since that needs a GPU. A recorded step can be replayed under the four conditions. The measurement of the states, with its calibration checks, is implemented and tested with small models. There are no results yet.
+**Status:** the recorder for agent trajectories is implemented and tested without a GPU. No trajectories are recorded yet, since that needs a GPU. A recorded step can be replayed under the four conditions. The measurement of the states, of depth and of location, with the calibration checks, is implemented and tested with small models. There are no results yet.
 
 ## Measurement
 
@@ -153,8 +153,23 @@ The run stores one file per step and continues where it stopped. `--shard 0/4` t
 - The identity check repeats `Full` with the draws in two batches and the prompt in other chunks.
 - Two `malformed` actions agree, so the report gives their share. If it is high, the agreement is inflated.
 - The known tasks count only the draws in which `Full` submits the right code.
-- The limits of the calibration checks are constants in `analysis/report.py`. The proposal does not name them. They must be settled before the main measurement.
+- The deviations of the calibration are shown with their intervals next to the results. Large ones print a warning, which changes no result.
+- Every quantity is a share over draws. No threshold turns the agreement of a step into yes or no.
+- Next to the exact action (Eq. 4), the states are also reported for the same tools with any arguments (`tool_*`). For a shell the tool is the program.
 - Results record the versions of torch and transformers. Results of other versions or settings are not added to the same directory.
+
+## Depth and location
+
+The same run measures these at every step with old tool responses. `--analyses` without a value leaves them out, and `--analyses depth` selects one of `depth`, `rolling` and `mixed`. They add up to 25 conditions to the 7 of the states. Conditions that are the same computation at a step are computed once.
+
+- **Depth.** `Kv` with the latest `k` old tool responses visible, for `k` = 1, 2, 4, 8, 11, 16 and 32. The main result is the agreement as a function of `k` (`E_depth_k`) and of the restored tokens (`restored_k`).
+- Every draw also has its own depth, as it has its own state: the first `k` that agrees with `Full` (`first`), and the first `k` from which all larger ones agree too (`lasting`). The first can be a chance agreement. `phi_first` and `phi_lasting` are the mean numbers of restored tokens (Eq. 10). This replaces the tolerance `δ` of Eq. 7, which would turn a share over few draws into yes or no.
+- Depths between two values of `k` count as the larger one.
+- **Rolling cache.** Responses are dropped while the trajectory proceeds, as Cache Engineering does. As in its code, `k` counts the newest response, so `k = 12` shows 11 old ones. `loss_rolling_k` is the agreement that is lost against a cache with the same visible tokens and no earlier drop.
+- All responses to one turn of the agent count as one, also as in its code.
+- **Mixed caches.** `near_32` keeps the cache of `Kv` for the agent's tokens up to 32 tokens after a tool response and takes the others from `Text`; `far_32` is the opposite. `upper_25` keeps it in the layers above the lowest 25 %, `lower_25` in those below. For gpt-oss, `full_layers` and `window_layers` separate the two kinds of attention. `gain_*` is the agreement above `Text`, and `recovered_*` its share of the gain of `Kv`.
+
+`kv_retention.calibration.known` also checks tasks of known depth, with the needed table in the 1st, 2nd or 4th latest old response.
 
 ## Roadmap
 

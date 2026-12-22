@@ -4,6 +4,7 @@
 
 A run that was interrupted continues where it stopped. `--shard 0/4` to `--shard 3/4`
 divide the trajectories among four processes that write to the same directory.
+`--analyses` without a value measures the states only, which costs much less.
 """
 
 import argparse
@@ -20,7 +21,15 @@ import torch
 import transformers
 
 from kv_retention.actions.parse import Action, parse_action
-from kv_retention.cache.conditions import four_conditions
+from kv_retention.cache.conditions import (
+    DEPTHS,
+    Condition,
+    depth_conditions,
+    four_conditions,
+    latest_tool_responses,
+    mixed_conditions,
+    rolling_conditions,
+)
 from kv_retention.calibration.controls import control_conditions
 from kv_retention.measure.replay import load_model, replay_step
 from kv_retention.trajectories.models import MODELS, Model
@@ -35,13 +44,26 @@ from kv_retention.trajectories.store import (
 
 log = logging.getLogger(__name__)
 
+ANALYSES = ("depth", "rolling", "mixed")
+
 
 def tool_label(action: Action) -> str:
     """The tool of an action. For a shell, also the program that is run: every action of
     mini-swe-agent is a call of `bash`, so the name of the tool alone says nothing."""
     if action.kind != "call":
         return action.kind
-    name, arguments = action.content[0]
+    return _call_label(*action.content[0])
+
+
+def tool_labels(action: Action) -> str:
+    """The same for all calls of an action. Two actions with equal labels use the same
+    tools, possibly with other arguments."""
+    if action.kind != "call":
+        return action.kind
+    return " + ".join(_call_label(*call) for call in action.content)
+
+
+def _call_label(name: str, arguments: str) -> str:
     try:
         command = json.loads(arguments)["command"]
         # Leading changes of the directory and assignments are not the program.
@@ -49,6 +71,21 @@ def tool_label(action: Action) -> str:
         return f"{name}:{Path(command.split()[0]).name}"
     except (ValueError, KeyError, TypeError, IndexError, AttributeError):
         return name
+
+
+def step_conditions(call: ModelCall, random, layer_types: list[str], analyses) -> list[Condition]:
+    """Everything that is measured at one step. Depth and location are about old tool
+    responses, so a step without any has the four conditions and their controls only."""
+    source, turn = call.source, call.turn
+    conditions = four_conditions(source) + control_conditions(source, random)
+    if (source == Source.OLD_TOOL).any():
+        if "depth" in analyses:
+            conditions += depth_conditions(source, turn)
+        if "rolling" in analyses:
+            conditions += rolling_conditions(source, turn)
+        if "mixed" in analyses:
+            conditions += mixed_conditions(source, layer_types)
+    return conditions
 
 
 def describe_step(trajectory: Trajectory, index: int, tokenizer, stop_ids, answers) -> dict:
@@ -66,6 +103,9 @@ def describe_step(trajectory: Trajectory, index: int, tokenizer, stop_ids, answe
         "step": index,
         "call": call.index,
         "tokens": dict(zip("PSON", counts, strict=True)),
+        # |O_t^(k)|, the tokens that depth k restores
+        "restored": {k: int(latest_tool_responses(call.source, call.turn, k).sum()) for k in DEPTHS}
+        | {"full": counts[Source.OLD_TOOL]},
         "tool": recorded(call),
         "answered_tool": recorded(trajectory.steps[index - 1]) if index else None,
         "harness_in_newest": bool(call.harness[newest].any()),
@@ -96,6 +136,7 @@ def measure_run(
     max_tokens: int = 10_000,
     context_limit: int = 131_072,
     shard: tuple[int, int] = (0, 1),
+    analyses: tuple[str, ...] = ANALYSES,
 ) -> None:
     run = run.resolve()
     answers = not run.name.startswith("swebench")
@@ -110,9 +151,13 @@ def measure_run(
         "seed": seed,
         "max_tokens": max_tokens,
         "context_limit": context_limit,
+        "analyses": sorted(analyses),
         "versions": versions | {"python": platform.python_version()},
     }
     _start(out, config)
+    text_config = model.config.get_text_config()
+    layer_types = getattr(text_config, "layer_types", None)
+    layer_types = layer_types or ["full_attention"] * text_config.num_hidden_layers
     directories = trajectory_directories(run)[shard[0] :: shard[1]]
     for number, directory in enumerate(directories):
         trajectory = load_trajectory(directory)
@@ -138,7 +183,7 @@ def measure_run(
                 answers=answers,
                 max_tokens=limit,
                 seed=seed,
-                conditions=four_conditions(call.source) + control_conditions(call.source, random),
+                conditions=step_conditions(call, random, layer_types, analyses),
             )
             step = describe_step(trajectory, index, tokenizer, settings.stop_ids, answers)
             step["seconds"] = round(time.time() - started, 2)
@@ -146,6 +191,7 @@ def measure_run(
                 condition: {
                     "agreement": result.agreement[condition],
                     "token_agreement": result.token_agreement[condition],
+                    "tools": [tool_labels(action) for action in actions],
                     "actions": [[action.kind, *action.content] for action in actions],
                     "lengths": [len(output) for output in result.outputs[condition]],
                 }
@@ -164,6 +210,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-tokens", type=int, default=10_000)
     parser.add_argument("--shard", default="0/1", help="INDEX/COUNT")
+    parser.add_argument("--analyses", nargs="*", choices=ANALYSES, default=ANALYSES)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     index, count = (int(x) for x in args.shard.split("/"))
@@ -182,6 +229,7 @@ def main() -> None:
         seed=args.seed,
         max_tokens=args.max_tokens,
         shard=(index, count),
+        analyses=tuple(args.analyses),
     )
 
 

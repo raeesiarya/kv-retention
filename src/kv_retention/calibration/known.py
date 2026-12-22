@@ -11,6 +11,9 @@ the table differs, and the item is named in the newest tool response:
 
 The agent cannot know the item before the last step. A cache could therefore only replace
 the table in the raw task if it held all of it.
+
+The same task has a known depth. If the table is in the k-th latest old tool response, the
+action needs k of them.
 """
 
 import argparse
@@ -21,13 +24,15 @@ from pathlib import Path
 import numpy as np
 
 from kv_retention.actions.parse import parse_action
-from kv_retention.measure.estimators import STATES, state_distribution
+from kv_retention.cache.conditions import depth_conditions, four_conditions
+from kv_retention.measure.estimators import STATES, depth_of_draws, depths, state_distribution
 from kv_retention.measure.replay import load_model, replay_step
 from kv_retention.trajectories.models import MODELS, Model
 from kv_retention.trajectories.partition import harness_messages, partition
 from kv_retention.trajectories.store import ModelCall, write_json
 
 DESIGNS = ("reflex", "written", "raw")
+KNOWN_DEPTHS = (1, 2, 4)
 ITEMS = (
     "anchor basket candle drum engine feather garden hammer island jacket kettle ladder "
     "mirror needle orange pencil"
@@ -60,7 +65,11 @@ class KnownTask:
     code: str
 
 
-def make_task(design: str, random: np.random.Generator, items: int = 8) -> KnownTask:
+def make_task(
+    design: str, random: np.random.Generator, items: int = 8, depth: int = 1
+) -> KnownTask:
+    """`depth` puts pages without content after the first one, so that it is the depth-th
+    latest old tool response."""
     names = random.choice(ITEMS, size=items, replace=False)
     codes = random.choice(np.arange(1000, 10_000), size=items, replace=False)
     table = "\n".join(f"{name}: {code}" for name, code in zip(names, codes, strict=True))
@@ -90,9 +99,10 @@ def make_task(design: str, random: np.random.Generator, items: int = 8) -> Known
         {"role": "user", "content": TASK},
         call("1", "I open the first page."),
         response("1", first),
-        call("2", note),
-        response("2", last),
     ]
+    for page in range(2, depth + 1):
+        messages += [call(str(page), note), response(str(page), empty_page)]
+    messages += [call(str(depth + 1), note), response(str(depth + 1), last)]
     return KnownTask(design, messages, str(codes[wanted]))
 
 
@@ -152,6 +162,48 @@ def check_known_states(
     return {"model": model.config._name_or_path, "seed": seed, "designs": results}
 
 
+def check_known_depths(
+    model,
+    tokenizer,
+    settings: Model,
+    tasks: int = 25,
+    draws: int = 16,
+    seed: int = 0,
+    max_tokens: int = 2048,
+) -> dict:
+    """The measured depths of raw tasks, over the draws in which Full is right."""
+    random = np.random.default_rng([seed, 1])
+    results = {}
+    for depth in KNOWN_DEPTHS:
+        solved, counts = 0, {}
+        for number in range(tasks):
+            task = make_task("raw", random, depth=depth)
+            call = as_call(task, tokenizer, settings)
+            conditions = four_conditions(call.source) + depth_conditions(call.source, call.turn)
+            result = replay_step(
+                model,
+                tokenizer,
+                call,
+                step=f"known/depth-{depth}/{number}",
+                draws=draws,
+                stop_ids=settings.stop_ids,
+                answers=True,
+                max_tokens=max_tokens,
+                seed=seed,
+                conditions=conditions,
+            )
+            right = np.array([_submits(action, task.code) for action in result.actions["full"]])
+            solved += int(right.sum())
+            names = depths(result.agreement)
+            found = depth_of_draws(np.array([result.agreement[name] for name in names])[:, right])
+            for kind, index in zip(("first", "lasting"), found, strict=True):
+                for i in index:
+                    share = counts.setdefault(kind, dict.fromkeys(names, 0))
+                    share[names[i]] += 1
+        results[str(depth)] = {"draws": tasks * draws, "solved": solved, "found": counts}
+    return results
+
+
 def _submits(action, code: str) -> bool:
     if action.kind != "call" or len(action.content) != 1 or action.content[0][0] != "submit":
         return False
@@ -175,6 +227,9 @@ def main() -> None:
     args = parser.parse_args()
     model, tokenizer = load_model(args.model)
     result = check_known_states(
+        model, tokenizer, MODELS[args.model], args.tasks, args.draws, args.seed
+    )
+    result["depths"] = check_known_depths(
         model, tokenizer, MODELS[args.model], args.tasks, args.draws, args.seed
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)

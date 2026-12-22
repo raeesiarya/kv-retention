@@ -6,6 +6,7 @@ from kv_retention.trajectories.partition import Source
 P, S, O, N = Source  # noqa: E741
 # Longer than the attention window of the small gpt-oss model, which is 6.
 SOURCE = np.repeat([P, S, O, S, O, S, N], [5, 3, 7, 2, 9, 4, 6]).astype(np.uint8)
+TURN = np.repeat([-1, 0, 0, 1, 1, 2, 2], [5, 3, 7, 2, 9, 4, 6]).astype(np.int32)
 VOCABULARY = 50
 
 

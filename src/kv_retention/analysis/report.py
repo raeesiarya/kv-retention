@@ -1,4 +1,4 @@
-"""Tables of the measured states, and the verdict of the calibration checks.
+"""Tables of the states, depth and location, with the calibration next to them.
 
     uv run python -m kv_retention.analysis.report data/results/RUN --known data/results/known.json
 
@@ -17,12 +17,11 @@ from kv_retention.trajectories.store import write_json
 STEP_BINS = (0, 5, 10, 20, 40, 80)
 LENGTH_BINS = (0, 4096, 8192, 16384, 32768, 65536)
 
-# Limits of the calibration checks. The proposal asks for values close to zero and does not
-# name them. They must be fixed before the main measurement and not after seeing it.
-MAX_EPSILON = 0.05
-MAX_ETA = 0.05
-MIN_KNOWN = 0.9
-MIN_SOLVED = 0.5
+# Beyond these the report prints a warning. They change no result. The size of a deviation
+# matters relative to the effect it is compared with, so the deviations are always shown.
+WARN_ERROR = 0.05
+WARN_KNOWN = 0.9
+WARN_SOLVED = 0.5
 
 
 def load_steps(results: Path) -> list[dict]:
@@ -57,30 +56,31 @@ BREAKDOWNS = {
 }
 
 
-def calibration(main: dict, known: dict | None) -> dict:
-    """Whether every check holds. None means that there is not enough data to tell.
-
-    The limits apply to the end of the interval, so a check does not pass on little data.
-    """
-
-    def bound(name: str, end: int) -> float | None:
-        interval = main["estimates"].get(name, {}).get("interval")
-        return None if interval is None else interval[end]
-
-    epsilon, delta, eta = bound("epsilon", 1), bound("delta", 0), bound("eta", 1)
-    checks = {
-        "identity": None if epsilon is None else epsilon <= MAX_EPSILON,
-        "random_control": None if delta is None else delta > 0,
-        "nesting": None if eta is None else eta <= MAX_ETA,
-        "known_states": None,
-    }
-    if known is not None:
-        checks["known_states"] = all(
-            result["solved"] >= MIN_SOLVED * result["draws"]
-            and result["states"][design] >= MIN_KNOWN
-            for design, result in known["designs"].items()
-        )
-    return checks
+def warnings(main: dict, known: dict | None) -> list[str]:
+    """What to look at before the results are used."""
+    found = []
+    values = main["estimates"]
+    for name, meaning in (
+        ("epsilon", "Full disagrees with itself"),
+        ("eta", "nesting is violated"),
+    ):
+        value = values.get(name)
+        if value and value["estimate"] > WARN_ERROR:
+            found.append(f"{meaning} in {value['estimate']:.1%} of the draws ({name})")
+    delta = values.get("delta")
+    if delta and (delta["interval"] is None or delta["interval"][0] <= 0):
+        found.append("dropping random tokens is not clearly worse than dropping O_t (delta)")
+    malformed = values.get("malformed_full")
+    if malformed and malformed["estimate"] > WARN_ERROR:
+        found.append(f"{malformed['estimate']:.1%} of the actions of Full are malformed")
+    if known is None:
+        return [*found, "the known states were not measured"]
+    for design, result in known["designs"].items():
+        if result["solved"] < WARN_SOLVED * result["draws"]:
+            found.append(f"known {design}: only {result['solved']}/{result['draws']} draws solved")
+        if result["solved"] and result["states"][design] < WARN_KNOWN:
+            found.append(f"known {design}: only {result['states'][design]:.1%} classified as such")
+    return found
 
 
 def make_report(steps: list[dict], known: dict | None = None, resamples: int = 10_000) -> dict:
@@ -94,8 +94,7 @@ def make_report(steps: list[dict], known: dict | None = None, resamples: int = 1
         "known_states": known,
         "breakdowns": {},
     }
-    report["calibration"] = calibration(report["main"], known)
-    report["usable"] = all(report["calibration"].values())
+    report["warnings"] = warnings(report["main"], known)
     for name, key in BREAKDOWNS.items():
         groups = defaultdict(list)
         for step in main:
@@ -136,17 +135,25 @@ def main() -> None:
 
     result = report["main"]
     print(f"{result['steps']} steps with old tool responses, {result['trajectories']} trajectories")
-    names = (*STATES, "gamma", "pi_old", "pi_old_without_harness", "malformed_full")
-    for name in (*names, "epsilon", "delta", "eta", "position_change"):
-        value = result["estimates"].get(name)
-        if value and value["estimate"] is not None:
-            low, high = value["interval"] or (float("nan"), float("nan"))
-            print(f"{name:24} {value['estimate']:7.3f}  [{low:.3f}, {high:.3f}]")
-    for name, holds in report["calibration"].items():
-        verdict = {True: "holds", False: "FAILS", None: "not enough data"}[holds]
-        print(f"calibration {name:16} {verdict}")
-    if not report["usable"]:
-        print("The calibration does not hold. Do not use the shares of the states.")
+    print("The interval is over trajectories.")
+    prefixes = ("E_depth_", "E_rolling_", "loss_", "gain_", "depth_first_", "depth_lasting_")
+    sections = {
+        "States, for the same action": STATES,
+        "States, for the same tool": [f"tool_{name}" for name in STATES],
+        "Deviations of the calibration": ("epsilon", "eta", "delta", "position_change"),
+        "Memory": ("gamma", "pi_old", "pi_old_without_harness", "phi_first", "phi_lasting"),
+        "Depth and location": [n for n in result["estimates"] if n.startswith(prefixes)],
+    }
+    for title, names in sections.items():
+        print(f"\n{title}")
+        for name in names:
+            value = result["estimates"].get(name)
+            if value and value["estimate"] is not None:
+                interval = value["interval"]
+                shown = "" if interval is None else f"[{interval[0]:.3f}, {interval[1]:.3f}]"
+                print(f"  {name:26} {value['estimate']:9.3f}  {shown}")
+    for warning in report["warnings"]:
+        print(f"\nWARNING: {warning}")
 
 
 if __name__ == "__main__":

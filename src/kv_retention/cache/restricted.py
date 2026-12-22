@@ -122,8 +122,9 @@ class State:
         kept = torch.tensor([SHARED, *owners], device=self.model.device)
         index = torch.isin(self.owners, kept).nonzero()[:, 0]
         for layer in self.cache.layers:
-            layer.keys = layer.keys.index_select(-2, index)
-            layer.values = layer.values.index_select(-2, index)
+            local = index.to(layer.keys.device)
+            layer.keys = layer.keys.index_select(-2, local)
+            layer.values = layer.values.index_select(-2, local)
         self.positions, self.owners = self.positions[index], self.owners[index]
 
     def select(self, keep: np.ndarray) -> "State":
@@ -131,10 +132,48 @@ class State:
         index = torch.as_tensor(np.flatnonzero(keep), device=self.model.device)
         selected = State(self.model, self.rerun)
         for i, layer in enumerate(self.cache.layers):
-            keys, values = (x.index_select(-2, index) for x in (layer.keys, layer.values))
+            local = index.to(layer.keys.device)  # the layers can be on several GPUs
+            keys, values = (x.index_select(-2, local) for x in (layer.keys, layer.values))
             selected.cache.update(keys, values, i)
         selected.positions, selected.owners = self.positions[index], self.owners[index]
         return selected
+
+    @torch.inference_mode()
+    def replace(self, other: "State", positions: np.ndarray, layers: tuple[int, ...]) -> None:
+        """Take the entries at these positions from another state, in the given layers."""
+        wanted = torch.as_tensor(positions, dtype=torch.long, device=self.model.device)
+        ours = torch.isin(self.positions, wanted).nonzero()[:, 0]
+        theirs = torch.isin(other.positions, wanted).nonzero()[:, 0]
+        if not torch.equal(self.positions[ours], other.positions[theirs]):
+            raise ValueError("the states have different tokens at these positions")
+        for i in layers:
+            target, source = self.cache.layers[i], other.cache.layers[i]
+            to, of = (x.to(target.keys.device) for x in (ours, theirs))
+            target.keys = target.keys.index_copy(-2, to, source.keys.index_select(-2, of))
+            target.values = target.values.index_copy(-2, to, source.values.index_select(-2, of))
+
+
+def _history_state(model, prompt_ids: np.ndarray, condition: Condition) -> tuple[State, np.ndarray]:
+    """The cache of the history, and the indices of the tokens it holds."""
+    positions = condition.token_positions()
+    history = np.flatnonzero(condition.computed_with)
+    state = State(model, condition.rerun)
+    if condition.dropped_at is None:
+        state.append(prompt_ids[history], positions[history])
+        return state, history
+    # Drop the tokens at the point where the policy did. This is exact, since a dropped
+    # token never becomes visible again.
+    dropped_at, end = condition.dropped_at, history[-1] + 1
+    kept, start = history[:0], 0
+    for cut in [*(c for c in np.unique(dropped_at) if c < end), end]:
+        segment = history[(history >= start) & (history < cut)]
+        if len(segment):
+            state.append(prompt_ids[segment], positions[segment])
+        kept, start = np.concatenate([kept, segment]), cut
+        stays = dropped_at[kept] > cut
+        if cut < end and not stays.all():
+            state, kept = state.select(stays), kept[stays]
+    return state, kept
 
 
 def condition_states(
@@ -157,13 +196,19 @@ def condition_states(
     new = np.flatnonzero(newest)
     for group in groups.values():
         positions = group[0].token_positions()
-        history = np.flatnonzero(group[0].computed_with)
-        base = State(model, group[0].rerun)
-        base.append(prompt_ids[history], positions[history])
+        base, history = _history_state(model, prompt_ids, group[0])
+        text = None
         for condition in group:
             keep = condition.visible[history]
-            state = base if keep.all() else base.select(keep)
+            mixed = condition.text_tokens is not None
+            state = base if keep.all() and not mixed else base.select(keep)
+            if mixed:
+                if text is None:
+                    text = State(model)
+                    own = np.flatnonzero(condition.visible & ~newest)
+                    text.append(prompt_ids[own], positions[own])
+                state.replace(text, positions[condition.text_tokens], condition.text_layers)
             state.append(prompt_ids[new], positions[new])
             yield condition, state
             base.truncate(len(history))
-        del base, state  # before the next cache is allocated
+        del base, state, text  # before the next cache is allocated
