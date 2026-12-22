@@ -49,6 +49,8 @@ NEUTRAL_SAMPLING = {
 @dataclass(frozen=True)
 class Model:
     chat_format: ChatFormat
+    # The tokens that end an output, `eos_token_id` in generation_config.json.
+    stop_ids: tuple[int, ...]
     # The sampling part of generation_config.json on Hugging Face.
     generation_config: dict = field(default_factory=dict)
 
@@ -59,8 +61,10 @@ class Model:
 
 MODELS = {
     "Qwen/Qwen2.5-7B-Instruct-1M": Model(
-        QWEN, {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.05}
+        QWEN,
+        (151645, 151643),
+        {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.05},
     ),
-    "openai/gpt-oss-20b": Model(HARMONY),
-    "openai/gpt-oss-120b": Model(HARMONY),
+    "openai/gpt-oss-20b": Model(HARMONY, (200002, 199999, 200012)),
+    "openai/gpt-oss-120b": Model(HARMONY, (200002, 199999, 200012)),
 }

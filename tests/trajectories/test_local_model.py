@@ -23,7 +23,11 @@ from .conftest import FakeVLLM, Setup
 pytestmark = pytest.mark.local_model
 
 NAME = "Qwen/Qwen2.5-0.5B-Instruct"
-SETTINGS = Model(QWEN, {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1})
+SETTINGS = Model(
+    QWEN,
+    (151645, 151643),
+    {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1},
+)
 MAX_CALLS = 12
 SEED = int(os.environ.get("SEED", 1))
 
@@ -86,8 +90,12 @@ def parse_tool_calls(text: str, number: int) -> dict:
 def loaded():
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
+    from kv_retention.cache.attention import NAME as ATTENTION
+
     device = "mps" if torch.backends.mps.is_available() else "cpu"
-    model = transformers.AutoModelForCausalLM.from_pretrained(NAME, dtype=torch.float32)
+    model = transformers.AutoModelForCausalLM.from_pretrained(
+        NAME, dtype=torch.float32, attn_implementation=ATTENTION
+    )
     return transformers.AutoTokenizer.from_pretrained(NAME), model.to(device).eval()
 
 
@@ -117,6 +125,24 @@ def check_recording(s: Setup, task_id: str, observation: str):
     replayed = s.fake.generate(last.prompt_ids.tolist(), last.request)
     assert replayed == last.output_ids.tolist()
     return trajectory
+
+
+def check_replay(s: Setup, call) -> None:
+    """The step can be replayed under the four conditions (Eq. 2 to 5)."""
+    from kv_retention.measure.replay import replay_step
+
+    arguments = {"step": "s", "draws": 2, "stop_ids": SETTINGS.stop_ids, "answers": False}
+    model = s.fake.model
+    result = replay_step(model, s.tokenizer, call, max_tokens=60, **arguments)
+    assert list(result.actions) == ["new", "text", "kv", "full"]
+    assert result.agreement["full"] == [True, True]
+    assert result.token_agreement["full"] == [1.0, 1.0]
+    for name in ("new", "text", "kv"):
+        assert all(0 <= alpha <= 1 for alpha in result.token_agreement[name])
+    # O_t changes the distribution of the step, and more than rounding does.
+    assert max(result.token_agreement["text"]) < 0.999
+    again = replay_step(model, s.tokenizer, call, max_tokens=60, **arguments)
+    assert again.outputs == result.outputs
 
 
 def test_qwen_agent(local):
@@ -186,3 +212,4 @@ def test_mini_swe_agent(local):
     last = trajectory.steps[-1]
     assert "OBSERVED" in local.text(last, Source.OLD_TOOL)
     assert "OBSERVED" not in local.tokenizer.decode(last.prompt_ids[last.harness])
+    check_replay(local, last)
