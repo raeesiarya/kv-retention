@@ -21,18 +21,27 @@ from kv_retention.cache.conditions import Condition
 
 # Tokens per forward pass where a mask has to be stored, which has this many rows.
 CHUNK = 1024
+RERUN_CHUNK = 768  # for the identity check
+SHARED = -1  # the owner of the entries that all outputs attend to
 
 
 class State:
-    """A KV cache with the original position of every entry, and the logits after it."""
+    """A KV cache with the original position of every entry, and the logits after it.
 
-    def __init__(self, model) -> None:
+    Several outputs can be generated on one state. The entries of the prompt are stored
+    once and shared, and every other entry is owned by one output and visible to it alone.
+    This is the same computation as one state per output, without the copies.
+    """
+
+    def __init__(self, model, rerun: bool = False) -> None:
         if model.config._attn_implementation != attention.NAME:
             raise ValueError(f"load the model with attn_implementation={attention.NAME!r}")
         self.model = model
         # Without a config the cache keeps all entries of the sliding layers as well.
         self.cache = DynamicCache()
         self.positions = torch.empty(0, dtype=torch.long, device=model.device)
+        self.owners = torch.empty(0, dtype=torch.long, device=model.device)
+        self.rerun = rerun
         self.logits: torch.Tensor | None = None  # of the last token, float32
         types = getattr(model.config, "layer_types", None) or []
         self.window = model.config.sliding_window if "sliding_attention" in types else None
@@ -40,7 +49,7 @@ class State:
     def __len__(self) -> int:
         return len(self.positions)
 
-    def _masks(self, new: torch.Tensor) -> dict:
+    def _masks(self, new: torch.Tensor, owners: torch.Tensor | None) -> dict:
         """Which cached and new tokens every new token attends to."""
         past, count = len(self), len(new)
         full = sliding = None  # None is causal attention, or attention to all for one token
@@ -51,32 +60,49 @@ class State:
             seen = torch.cat([self.positions, new])
             sliding = seen[None, :] > new[:, None] - self.window
             sliding = sliding.tril(diagonal=past)[None, None]
+        if owners is not None:
+            seen = torch.cat([self.owners, owners])
+            own = ((seen == SHARED) | (seen == owners[:, None])).tril(diagonal=past)[None, None]
+            full = own
+            sliding = None if sliding is None else sliding & own
         return {"full_attention": full, "sliding_attention": sliding}
 
     @torch.inference_mode()
-    def append(self, ids, positions, all_logits: bool = False) -> torch.Tensor | None:
+    def append(
+        self, ids, positions, all_logits: bool = False, owners: list[int] | None = None
+    ) -> torch.Tensor | None:
         """Process tokens at their original positions. They attend to the whole cache and
-        to each other. With `all_logits`, return the logits after each of them."""
+        to each other. With `all_logits`, return the logits after each of them.
+
+        With `owners`, every token continues the output of its owner: it attends to the
+        shared entries and to those of its owner. The logits are returned as well."""
         ids = torch.as_tensor(ids, dtype=torch.long, device=self.model.device)
         positions = torch.as_tensor(positions, dtype=torch.long, device=self.model.device)
         if len(ids) == 0:
             raise ValueError("there are no tokens to process")
+        if owners is not None:
+            all_logits = True
+            owners = torch.as_tensor(owners, dtype=torch.long, device=self.model.device)
+        chunk = RERUN_CHUNK if self.rerun else CHUNK
         collected = []
         start = 0
         while start < len(ids):
             # The first pass over full attention needs no mask and no chunks.
-            whole = len(self) == 0 and self.window is None and not all_logits
-            end = len(ids) if whole else min(start + CHUNK, len(ids))
+            whole = len(self) == 0 and self.window is None and not (all_logits or self.rerun)
+            end = len(ids) if whole else min(start + chunk, len(ids))
             new = positions[start:end]
+            owner = None if owners is None else owners[start:end]
             output = self.model(
                 input_ids=ids[None, start:end],
                 position_ids=new[None],
-                attention_mask=self._masks(new),
+                attention_mask=self._masks(new, owner),
                 cache=self.cache,
                 use_cache=True,
                 logits_to_keep=0 if all_logits else 1,
             )
             self.positions = torch.cat([self.positions, new])
+            owner = torch.full_like(new, SHARED) if owner is None else owner
+            self.owners = torch.cat([self.owners, owner])
             self.logits = output.logits[0, -1].float()
             if all_logits:
                 collected.append(output.logits[0].float())
@@ -89,15 +115,25 @@ class State:
             layer.keys = layer.keys[..., :length, :]
             layer.values = layer.values[..., :length, :]
         self.positions = self.positions[:length]
+        self.owners = self.owners[:length]
+
+    def drop_other_owners(self, owners: list[int]) -> None:
+        """Remove the entries of outputs that are finished."""
+        kept = torch.tensor([SHARED, *owners], device=self.model.device)
+        index = torch.isin(self.owners, kept).nonzero()[:, 0]
+        for layer in self.cache.layers:
+            layer.keys = layer.keys.index_select(-2, index)
+            layer.values = layer.values.index_select(-2, index)
+        self.positions, self.owners = self.positions[index], self.owners[index]
 
     def select(self, keep: np.ndarray) -> "State":
         """A new state with the entries where the mask `keep` is true: the drop operation."""
         index = torch.as_tensor(np.flatnonzero(keep), device=self.model.device)
-        selected = State(self.model)
+        selected = State(self.model, self.rerun)
         for i, layer in enumerate(self.cache.layers):
             keys, values = (x.index_select(-2, index) for x in (layer.keys, layer.values))
             selected.cache.update(keys, values, i)
-        selected.positions = self.positions[index]
+        selected.positions, selected.owners = self.positions[index], self.owners[index]
         return selected
 
 
@@ -107,26 +143,27 @@ def condition_states(
     """The state of the model at the start of the output, under every condition.
 
     `newest` is the mask of N_t. Conditions with the same U share its forward pass. A state
-    must be used before the next one is requested, and the order is not that of the input:
-    conditions with a larger U come first.
+    must be used before the next one is requested. The order is that of the input, except
+    that conditions which share a forward pass follow each other.
     """
-    groups: dict[bytes, list[Condition]] = {}
+    groups: dict[tuple, list[Condition]] = {}
     for condition in conditions:
         if (condition.visible & ~newest & ~condition.computed_with).any():
             raise ValueError(f"{condition.name}: a visible history token has no cache")
         if (condition.computed_with & newest).any() or not condition.visible[newest].all():
             raise ValueError(f"{condition.name}: N_t must be visible and not part of U")
-        groups.setdefault(condition.computed_with.tobytes(), []).append(condition)
+        groups.setdefault(condition.cache_key, []).append(condition)
 
     new = np.flatnonzero(newest)
-    for group in sorted(groups.values(), key=lambda g: -g[0].computed_with.sum()):
+    for group in groups.values():
+        positions = group[0].token_positions()
         history = np.flatnonzero(group[0].computed_with)
-        base = State(model)
-        base.append(prompt_ids[history], history)
+        base = State(model, group[0].rerun)
+        base.append(prompt_ids[history], positions[history])
         for condition in group:
             keep = condition.visible[history]
             state = base if keep.all() else base.select(keep)
-            state.append(prompt_ids[new], new)
+            state.append(prompt_ids[new], positions[new])
             yield condition, state
             base.truncate(len(history))
         del base, state  # before the next cache is allocated

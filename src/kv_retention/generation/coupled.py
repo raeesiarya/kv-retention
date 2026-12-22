@@ -1,6 +1,6 @@
 """Generation under shared noise (Eq. 3) and token-level agreement (Eq. 5)."""
 
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 
 import numpy as np
 import torch
@@ -9,40 +9,54 @@ from kv_retention.cache.restricted import State
 from kv_retention.generation.sampler import Sampler, Sampling, SharedNoise
 
 # Rows of logits that are held at once in a teacher-forced pass.
-LOGIT_ROWS = 256
+LOGIT_ROWS = 128
 
 
+@torch.inference_mode()
 def generate(
     state: State,
     visible_ids: np.ndarray,
     first_position: int,
     sampling: Sampling,
     noise: SharedNoise,
-    draw: int,
+    draws: Sequence[int],
     stop_ids: Collection[int],
     max_tokens: int,
-) -> list[int]:
-    """Generate one output. The state is restored afterwards.
+) -> list[list[int]]:
+    """Generate one output for every draw. The state is restored afterwards.
 
-    The first generated token has the position `first_position`, which is the length of the
-    recorded prompt under every condition. The stop token is part of the output.
+    All outputs are generated at the same time and share the cache of the prompt. The first
+    generated token has the position `first_position`. The stop token is part of the output.
     """
     length, logits = len(state), state.logits
-    sampler = Sampler(sampling, visible_ids, len(logits), logits.device)
-    output: list[int] = []
-    while len(output) < max_tokens:
-        gumbel = torch.from_numpy(noise(draw, len(output))).to(logits.device)
-        token = int((sampler.log_probabilities(state.logits) + gumbel).argmax())
-        output.append(token)
-        sampler.accept(token)
-        if token in stop_ids or len(output) == max_tokens:
+    vocabulary, device = len(logits), logits.device
+    sampler = Sampler(sampling, visible_ids, vocabulary, device)
+    outputs: list[list[int]] = [[] for _ in draws]
+    active = list(range(len(draws)))
+    counts = torch.zeros(len(draws), vocabulary, device=device)
+    rows = logits.expand(len(draws), -1)
+    for m in range(max_tokens):
+        gumbel = noise([draws[i] for i in active], m)
+        tokens = (sampler.log_probabilities(rows, counts) + gumbel).argmax(-1)
+        counts[torch.arange(len(active), device=device), tokens] += 1
+        tokens = tokens.tolist()
+        for i, token in zip(active, tokens, strict=True):
+            outputs[i].append(token)
+        running = [r for r, token in enumerate(tokens) if token not in stop_ids]
+        if not running or m + 1 == max_tokens:
             break
-        state.append([token], [first_position + len(output) - 1])
+        if len(running) < len(active):
+            active = [active[r] for r in running]
+            tokens = [tokens[r] for r in running]
+            counts = counts[running]
+            state.drop_other_owners(active)
+        rows = state.append(tokens, [first_position + m] * len(active), owners=active)
     state.truncate(length)
     state.logits = logits
-    return output
+    return outputs
 
 
+@torch.inference_mode()
 def forced_log_probabilities(
     state: State,
     visible_ids: np.ndarray,
@@ -52,23 +66,30 @@ def forced_log_probabilities(
 ) -> np.ndarray:
     """log q_j(a_m | a_<m) for every token of a given output. The state is restored."""
     length, logits = len(state), state.logits
-    sampler = Sampler(sampling, visible_ids, len(logits), logits.device)
+    vocabulary, device = len(logits), logits.device
+    sampler = Sampler(sampling, visible_ids, vocabulary, device)
+    before = torch.zeros(vocabulary, device=device)  # counts of a_<m
     values = []
 
-    def score(row: torch.Tensor) -> None:
-        token = output[len(values)]
-        values.append(float(sampler.log_probabilities(row)[token]))
-        sampler.accept(token)
+    def score(rows: torch.Tensor, start: int) -> None:
+        nonlocal before
+        tokens = torch.tensor(output[start : start + len(rows)], device=device)
+        steps = torch.zeros(len(rows) + 1, vocabulary, device=device)
+        steps[0] = before
+        steps[torch.arange(1, len(rows) + 1, device=device), tokens] = 1
+        counts = steps.cumsum(0)
+        before = counts[-1]
+        log_q = sampler.log_probabilities(rows, counts[:-1])
+        values.append(log_q.gather(-1, tokens[:, None])[:, 0].cpu().numpy())
 
-    score(logits)
+    score(logits[None], 0)
     for start in range(0, len(output) - 1, LOGIT_ROWS):
         part = output[start : min(start + LOGIT_ROWS, len(output) - 1)]
         positions = np.arange(len(part)) + first_position + start
-        for row in state.append(part, positions, all_logits=True):
-            score(row)
+        score(state.append(part, positions, all_logits=True), start + 1)
     state.truncate(length)
     state.logits = logits
-    return np.array(values)
+    return np.concatenate(values).astype(np.float64)
 
 
 def token_agreement(log_q: np.ndarray, log_q_full: np.ndarray) -> float:

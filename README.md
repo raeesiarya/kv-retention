@@ -6,7 +6,7 @@ The context of an LLM agent grows with every tool response. To save GPU memory, 
 
 The proposal is the specification for this repository and is kept in its own repository: [proposal](https://github.com/raeesiarya/Auditing-KV-Cache-Retention-in-Agentic-Large-Language-Model-Serving).
 
-**Status:** the recorder for agent trajectories is implemented and tested without a GPU. No trajectories are recorded yet, since that needs a GPU. A recorded step can be replayed under the four conditions. The states and the estimators are not implemented.
+**Status:** the recorder for agent trajectories is implemented and tested without a GPU. No trajectories are recorded yet, since that needs a GPU. A recorded step can be replayed under the four conditions. The measurement of the states, with its calibration checks, is implemented and tested with small models. There are no results yet.
 
 ## Measurement
 
@@ -134,6 +134,27 @@ This generates the output of a step under `New`, `Text`, `Kv` and `Full` with sh
 - Tool calls are compared by name and arguments, as JSON with sorted keys. White space is removed at the ends of strings only.
 - Answers are compared on the field `Exact Answer`, which the prompt of BrowseComp-Plus asks for, normalized as in the evaluation of SQuAD.
 - An output without a valid action is the action `malformed`. For mini-swe-agent this includes every output without a tool call.
+
+## Measuring the states
+
+```bash
+uv run --extra gpu python -m kv_retention.calibration.known MODEL data/results/known-MODEL.json
+uv run --extra gpu python -m kv_retention.measure.run data/trajectories/RUN data/results/RUN
+uv run python -m kv_retention.analysis.report data/results/RUN --known data/results/known-MODEL.json
+```
+
+The run stores one file per step and continues where it stopped. `--shard 0/4` to `--shard 3/4` divide it among four processes. The report has the shares of the states (Eq. 8), `γ` (Eq. 9), `π_O` (Eq. 10), the calibration, and the breakdowns by tool, step, context length and outcome. Conventions:
+
+- Every step is measured with 16 draws. All draws share the cache of the prompt.
+- The main results are over the steps with old tool responses. At the other steps `Text`, `Kv` and `Full` are the same computation. Results over all steps are reported next to them.
+- Intervals are 95 % percentile intervals of a bootstrap over trajectories.
+- For a shell, the breakdown by tool uses the program that is run, such as `bash:grep`.
+- The random control drops `|O_t|` tokens once per step, drawn from the seed.
+- The identity check repeats `Full` with the draws in two batches and the prompt in other chunks.
+- Two `malformed` actions agree, so the report gives their share. If it is high, the agreement is inflated.
+- The known tasks count only the draws in which `Full` submits the right code.
+- The limits of the calibration checks are constants in `analysis/report.py`. The proposal does not name them. They must be settled before the main measurement.
+- Results record the versions of torch and transformers. Results of other versions or settings are not added to the same directory.
 
 ## Roadmap
 

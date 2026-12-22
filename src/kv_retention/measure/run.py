@@ -1,0 +1,189 @@
+"""Replay all steps of a recorded run and store one result per step.
+
+    uv run --extra gpu python -m kv_retention.measure.run data/trajectories/RUN data/results/RUN
+
+A run that was interrupted continues where it stopped. `--shard 0/4` to `--shard 3/4`
+divide the trajectories among four processes that write to the same directory.
+"""
+
+import argparse
+import hashlib
+import json
+import logging
+import platform
+import re
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+import transformers
+
+from kv_retention.actions.parse import Action, parse_action
+from kv_retention.cache.conditions import four_conditions
+from kv_retention.calibration.controls import control_conditions
+from kv_retention.measure.replay import load_model, replay_step
+from kv_retention.trajectories.models import MODELS, Model
+from kv_retention.trajectories.partition import Source
+from kv_retention.trajectories.store import (
+    ModelCall,
+    Trajectory,
+    load_trajectory,
+    trajectory_directories,
+    write_json,
+)
+
+log = logging.getLogger(__name__)
+
+
+def tool_label(action: Action) -> str:
+    """The tool of an action. For a shell, also the program that is run: every action of
+    mini-swe-agent is a call of `bash`, so the name of the tool alone says nothing."""
+    if action.kind != "call":
+        return action.kind
+    name, arguments = action.content[0]
+    try:
+        command = json.loads(arguments)["command"]
+        # Leading changes of the directory and assignments are not the program.
+        command = re.sub(r"^(\s*(cd\s+[^&;\n]*(&&|;|\n)|\w+=\S*\s))*\s*", "", command)
+        return f"{name}:{Path(command.split()[0]).name}"
+    except (ValueError, KeyError, TypeError, IndexError, AttributeError):
+        return name
+
+
+def describe_step(trajectory: Trajectory, index: int, tokenizer, stop_ids, answers) -> dict:
+    """What the results are broken down by."""
+
+    def recorded(call: ModelCall) -> str:
+        finished = len(call.output_ids) > 0 and int(call.output_ids[-1]) in stop_ids
+        return tool_label(parse_action(tokenizer.decode(call.output_ids), finished, answers))
+
+    call = trajectory.steps[index]
+    counts = [int((call.source == value).sum()) for value in Source]
+    newest = call.source == Source.NEW_TOOL
+    return {
+        "task": trajectory.task_id,
+        "step": index,
+        "call": call.index,
+        "tokens": dict(zip("PSON", counts, strict=True)),
+        "tool": recorded(call),
+        "answered_tool": recorded(trajectory.steps[index - 1]) if index else None,
+        "harness_in_newest": bool(call.harness[newest].any()),
+        "harness_tokens_in_old": int(call.harness[call.source == Source.OLD_TOOL].sum()),
+    }
+
+
+def _start(out: Path, config: dict) -> None:
+    """Results of different settings or versions are not mixed in one directory."""
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / "config.json"
+    if not path.exists():
+        write_json(path, config)
+    stored = json.loads(path.read_text())
+    different = sorted(k for k in stored | config if stored.get(k) != config.get(k))
+    if different:
+        raise ValueError(f"{out} has results with other settings: {', '.join(different)}")
+
+
+def measure_run(
+    run: Path,
+    out: Path,
+    model,
+    tokenizer,
+    settings: Model,
+    draws: int = 16,
+    seed: int = 0,
+    max_tokens: int = 10_000,
+    context_limit: int = 131_072,
+    shard: tuple[int, int] = (0, 1),
+) -> None:
+    run = run.resolve()
+    answers = not run.name.startswith("swebench")
+    versions = {"torch": torch.__version__, "transformers": transformers.__version__}
+    config = {
+        "run": str(run),
+        "model": model.config._name_or_path,
+        "dtype": str(model.dtype),
+        "device": torch.cuda.get_device_name() if torch.cuda.is_available() else model.device.type,
+        "answers": answers,
+        "draws": draws,
+        "seed": seed,
+        "max_tokens": max_tokens,
+        "context_limit": context_limit,
+        "versions": versions | {"python": platform.python_version()},
+    }
+    _start(out, config)
+    directories = trajectory_directories(run)[shard[0] :: shard[1]]
+    for number, directory in enumerate(directories):
+        trajectory = load_trajectory(directory)
+        for index, call in enumerate(trajectory.steps):
+            path = out / directory.name / f"{index:04d}.json"
+            if path.exists():
+                continue
+            name = f"{run.name}/{directory.name}/{call.index}"
+            digest = hashlib.sha256(f"control/{seed}/{name}".encode()).digest()
+            random = np.random.default_rng(int.from_bytes(digest[:16], "big"))
+            limit = call.sampling.get("max_tokens") or call.sampling.get("max_completion_tokens")
+            limit = min(limit or max_tokens, max_tokens, context_limit - len(call.prompt_ids))
+            if limit < 1:
+                raise ValueError(f"{name}: the prompt is longer than the context limit")
+            started = time.time()
+            result = replay_step(
+                model,
+                tokenizer,
+                call,
+                step=name,
+                draws=draws,
+                stop_ids=settings.stop_ids,
+                answers=answers,
+                max_tokens=limit,
+                seed=seed,
+                conditions=four_conditions(call.source) + control_conditions(call.source, random),
+            )
+            step = describe_step(trajectory, index, tokenizer, settings.stop_ids, answers)
+            step["seconds"] = round(time.time() - started, 2)
+            step["conditions"] = {
+                condition: {
+                    "agreement": result.agreement[condition],
+                    "token_agreement": result.token_agreement[condition],
+                    "actions": [[action.kind, *action.content] for action in actions],
+                    "lengths": [len(output) for output in result.outputs[condition]],
+                }
+                for condition, actions in result.actions.items()
+            }
+            path.parent.mkdir(exist_ok=True)
+            write_json(path, step)
+        log.info("%d/%d %s", number + 1, len(directories), directory.name)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Replay all steps of a recorded run.")
+    parser.add_argument("run", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--draws", type=int, default=16)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--max-tokens", type=int, default=10_000)
+    parser.add_argument("--shard", default="0/1", help="INDEX/COUNT")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    index, count = (int(x) for x in args.shard.split("/"))
+    if not 0 <= index < count:
+        parser.error("the shard must be INDEX/COUNT with INDEX < COUNT")
+    directories = trajectory_directories(args.run)
+    name = load_trajectory(directories[0]).steps[0].request["model"]
+    model, tokenizer = load_model(name)
+    measure_run(
+        args.run,
+        args.out,
+        model,
+        tokenizer,
+        MODELS[name],
+        draws=args.draws,
+        seed=args.seed,
+        max_tokens=args.max_tokens,
+        shard=(index, count),
+    )
+
+
+if __name__ == "__main__":
+    main()

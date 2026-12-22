@@ -145,6 +145,22 @@ def check_replay(s: Setup, call) -> None:
     assert again.outputs == result.outputs
 
 
+def check_measurement(s: Setup) -> None:
+    """From the recorded run to the report (Eq. 6 to 10)."""
+    from kv_retention.analysis.report import load_steps, make_report
+    from kv_retention.measure.run import measure_run
+
+    out = s.out.parent / "results"
+    measure_run(s.out, out, s.fake.model, s.tokenizer, SETTINGS, draws=4, max_tokens=60)
+    steps = load_steps(out)
+    assert len(steps) == len(load_trajectory(s.out / "a__b-3").steps)
+    values = make_report(steps, resamples=100)["main"]["estimates"]
+    assert values["epsilon"]["estimate"] == 0
+    assert values["pi_old"]["estimate"] > 0
+    names = ("reflex", "written", "latent", "raw")
+    assert sum(values[name]["estimate"] for name in names) == pytest.approx(1)
+
+
 def test_qwen_agent(local):
     agents = pytest.importorskip("qwen_agent.agents")
     from qwen_agent.tools.base import BaseTool
@@ -213,3 +229,4 @@ def test_mini_swe_agent(local):
     assert "OBSERVED" in local.text(last, Source.OLD_TOOL)
     assert "OBSERVED" not in local.tokenizer.decode(last.prompt_ids[last.harness])
     check_replay(local, last)
+    check_measurement(local)

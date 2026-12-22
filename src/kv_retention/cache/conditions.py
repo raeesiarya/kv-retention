@@ -14,11 +14,29 @@ class Condition:
     `visible` is V, the tokens the step can attend to. `computed_with` is U, the tokens
     the retained history attended to when its cache was computed. Every history token in V
     must be in U, since only tokens of U have a cache.
+
+    `positions` replaces the original positions of the tokens. `rerun` asks for the same
+    computation in other batches, for the identity check.
     """
 
     name: str
     visible: np.ndarray
     computed_with: np.ndarray
+    positions: np.ndarray | None = None
+    rerun: bool = False
+
+    def token_positions(self) -> np.ndarray:
+        return np.arange(len(self.visible)) if self.positions is None else self.positions
+
+    @property
+    def cache_key(self) -> tuple:
+        """Conditions with the same key share the forward pass over U."""
+        return self.computed_with.tobytes(), self.token_positions().tobytes(), self.rerun
+
+    @property
+    def key(self) -> tuple:
+        """Conditions with the same key are the same computation."""
+        return *self.cache_key, self.visible.tobytes()
 
 
 ORDER = ("new", "text", "kv", "full")
