@@ -6,7 +6,7 @@ The context of an LLM agent grows with every tool response. To save GPU memory, 
 
 The proposal is the specification for this repository and is kept in its own repository: [proposal](https://github.com/raeesiarya/Auditing-KV-Cache-Retention-in-Agentic-Large-Language-Model-Serving).
 
-**Status:** repository scaffold. Nothing is implemented yet.
+**Status:** the recorder for agent trajectories is implemented and tested without a GPU. No trajectories are recorded yet, and the measurement itself is not implemented.
 
 ## Measurement
 
@@ -82,7 +82,41 @@ uv sync               # measurement code and tests, no GPU needed
 uv sync --extra gpu   # adds torch and transformers, for the GPU machines
 uv run pytest
 uv run ruff check .
+uv run --group agents pytest -m local_model   # real agents with a 0.5B model, no CUDA
 ```
+
+## Recording trajectories
+
+The agents run unmodified. They use a proxy as their model server, which passes every model call on to vLLM and stores it with the token ids that vLLM returns. The source of every token is read from these ids, at the special tokens that open a message, so the chat template is never rendered a second time.
+
+```bash
+scripts/serve.sh Qwen/Qwen2.5-7B-Instruct-1M                  # vLLM, needs a GPU
+scripts/record.sh swebench Qwen/Qwen2.5-7B-Instruct-1M --slice 0:5
+```
+
+BrowseComp-Plus additionally needs its queries and an index (see its README), and for Qwen its retrieval server. The options at the end are passed to the agent:
+
+```bash
+scripts/record.sh browsecomp openai/gpt-oss-20b --searcher-type bm25 --index-path INDEX
+scripts/record.sh browsecomp Qwen/Qwen2.5-7B-Instruct-1M --mcp-url http://127.0.0.1:8080/mcp
+```
+
+A run is written to `data/trajectories/<benchmark>-<model>/<task>/`, and the output of the agent itself to `data/agents/`. After the evaluation of the benchmark, the outcomes are attached:
+
+```bash
+uv run python -m kv_retention.trajectories.outcomes browsecomp RUN EVALUATION_DIRECTORY
+uv run python -m kv_retention.trajectories.outcomes swebench RUN REPORT.json
+uv run python -m kv_retention.trajectories.check RUN
+```
+
+`load_trajectory(directory)` in `kv_retention.trajectories.store` returns the steps with their token ids, sources, sampling settings and times. Conventions:
+
+- The tokens that open and close a message have the source of the message. Tool definitions belong to `P`, and the generation prefix that opens the output belongs to `N_t`.
+- Error messages of the harness count as tool responses. Their tokens are marked in `harness`, so that results can also be reported without them.
+- A call whose output the agent discarded is stored, but it is not a step.
+- The time of a tool call is the time between two model calls and includes the overhead of the harness.
+- The gpt-oss agent of BrowseComp-Plus uses the Responses API, for which vLLM returns no token ids. The proxy sends its requests as chat completions.
+- mini-swe-agent compacts the context by default. `configs/swebench.yaml` turns this off.
 
 ## Roadmap
 

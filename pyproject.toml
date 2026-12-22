@@ -19,9 +19,19 @@ gpu = [
 ]
 
 [dependency-groups]
+agents = [
+    "mini-swe-agent==3.1.0",
+    "qwen-agent[mcp]==0.0.27",
+    "soundfile>=0.12",
+    "torch>=2.4",
+    "transformers>=4.55",
+]
 dev = [
+    "jinja2>=3.1",
+    "openai>=1.97",
     "pytest>=8",
     "ruff>=0.8",
+    "transformers>=4.55",
 ]
 
 [build-system]
@@ -33,6 +43,9 @@ packages = ["src/kv_retention"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Run these with: uv run --group agents pytest -m local_model
+addopts = "-m 'not local_model'"
+markers = ["local_model: real agents with a 0.5B model on the CPU or an Apple GPU"]
 
 [tool.ruff]
 line-length = 100
