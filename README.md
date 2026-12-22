@@ -44,6 +44,7 @@ src/kv_retention/
   calibration/    the five calibration checks
   serving/        restore error, policy replay, memory tiers
   analysis/       tables and figures
+third_party/      external repositories, pinned as git submodules
 configs/          experiment configurations
 scripts/          entry points for runs
 tests/
@@ -51,11 +52,32 @@ tests/
 
 `data/` and `results/` are not tracked.
 
+## External code
+
+This repository does not start from zero. The agents, benchmarks, models and serving systems come from public code, and the measurement itself is written here. External repositories are pinned as git submodules under `third_party/`. Nothing from them is copied into `src/`.
+
+| Path | Upstream | License | Used for |
+| --- | --- | --- | --- |
+| `third_party/BrowseComp-Plus` | [texttron/BrowseComp-Plus](https://github.com/texttron/BrowseComp-Plus) | MIT | The search agent and the retriever over the fixed corpus: `search_agent/qwen_client.py`, `search_agent/oss_client.py`, `searcher/` |
+| `third_party/AKV` | [thu-nics/AKV](https://github.com/thu-nics/AKV) | Apache-2.0 | The official code of Cache Engineering. Reference for the drop operation and its policies (`akv/agent/policies/`), token layout per chat message for Qwen and gpt-oss (`akv/agent/policies/utils/`), and the serving system for comparison (`akv/system/`, a patch on SGLang) |
+| `third_party/ThunderAgent` | [ThunderAgent-org/ThunderAgent](https://github.com/ThunderAgent-org/ThunderAgent) | MIT | Retention policy for the replay: `ThunderAgent/scheduler/router.py` |
+| `third_party/vllm-continuum` | [Hanchenli/vllm-continuum](https://github.com/Hanchenli/vllm-continuum) | Apache-2.0 | Continuum's pin logic for the replay: `vllm/v1/core/estimate_with_func.py`, `vllm/v1/core/sched/request_queue.py`. This preview pins a cache for a fixed 2 s and leaves out the time-to-live estimation of the paper, which is implemented here from the paper |
+| `third_party/mori` | [cblmemo/mori](https://github.com/cblmemo/mori) | none | MORI's policy for the replay: `ThunderAgent/ThunderAgent/scheduler/router.py`. The repository has no license, so it is read as a reference and no code is taken from it |
+
+Used without a submodule:
+
+- SWE-bench Verified ([dataset](https://huggingface.co/datasets/princeton-nlp/SWE-bench_Verified), [harness](https://github.com/SWE-bench/SWE-bench)) with an existing agent harness. The proposal names none; [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) is the candidate and is settled in #1
+- The BrowseComp-Plus [dataset](https://huggingface.co/datasets/Tevatron/browsecomp-plus)
+- The models [Qwen2.5-7B-Instruct-1M](https://huggingface.co/Qwen/Qwen2.5-7B-Instruct-1M) and [gpt-oss-20b](https://huggingface.co/openai/gpt-oss-20b), run with Hugging Face `transformers`
+
+Written here, because no public code provides it: caches under restricted attention and the four conditions, generation under shared noise, the states, depth and location, the calibration checks, and the simulator that replays the three policies. The three serving systems are not run. Their eviction decisions are ported to the simulator.
+
 ## Setup
 
 The repository uses [uv](https://docs.astral.sh/uv/).
 
 ```bash
+git submodule update --init   # external code in third_party/
 uv sync               # measurement code and tests, no GPU needed
 uv sync --extra gpu   # adds torch and transformers, for the GPU machines
 uv run pytest
