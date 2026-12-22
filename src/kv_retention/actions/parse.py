@@ -23,13 +23,18 @@ class Action:
 MALFORMED = Action("malformed")
 
 
-def parse_action(text: str, finished: bool, answers: bool) -> Action:
+def parse_action(text: str, finished: bool, answers: bool, thinks: bool = False) -> Action:
     """The action of a decoded output, with its special tokens.
 
     `finished` is false if the output was cut off at the token limit. `answers` tells
     whether the agent may end with an answer in plain text. mini-swe-agent requires a tool
-    call in every output.
+    call in every output. `thinks` tells that the output begins inside of the reasoning. The
+    action follows after </think>, and a call that the reasoning only mentions is none.
     """
+    if thinks:
+        _, closed, text = text.partition("</think>")
+        if not closed:
+            return MALFORMED
     harmony = "<|channel|>" in text or "<|message|>" in text
     calls, answer = _parse_harmony(text) if harmony else _parse_hermes(text)
     if calls is None:

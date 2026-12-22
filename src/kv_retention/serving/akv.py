@@ -1,0 +1,184 @@
+"""Conditions as requests to AKV, the serving system of Cache Engineering.
+
+The server is not modified. Its /generate endpoint takes the token ids of a prompt together
+with a context program, which says when tokens are dropped from the KV cache. The program is
+compiled by the code of AKV. The prompt is therefore exactly the recorded one, and no chat
+template is rendered again.
+"""
+
+import json
+import sys
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+
+import numpy as np
+
+from kv_retention.cache.conditions import Condition
+from kv_retention.trajectories.models import NEUTRAL_SAMPLING
+
+SOURCE = Path(__file__).parents[3] / "third_party" / "AKV" / "akv" / "system"
+NEVER = 2**31 - 1
+
+
+def visible_until(condition: Condition, newest: np.ndarray) -> np.ndarray:
+    """For every token, the index of the first token that cannot attend to it any more.
+
+    A token of the history that the step cannot see is dropped right before the newest tool
+    response. A token that the retained history did not attend to either is dropped as soon
+    as its message is processed, so that no visible token ever attends to it.
+    """
+    if condition.text_tokens is not None:
+        raise ValueError(f"{condition.name}: AKV cannot mix two caches")
+    if condition.positions is not None:
+        raise ValueError(f"{condition.name}: other positions need a prompt of their own")
+    size = len(condition.visible)
+    until = np.full(size, NEVER, dtype=np.int64)
+    if condition.dropped_at is not None:
+        dropped = condition.dropped_at < size
+        until[dropped] = condition.dropped_at[dropped]
+    hidden = ~condition.visible & (until == NEVER)
+    until[hidden & condition.computed_with] = np.flatnonzero(newest)[0]
+    never_seen = hidden & ~condition.computed_with
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], never_seen.astype(np.int8), [0]])))
+    for start, end in edges.reshape(-1, 2):
+        until[start:end] = end
+    return until
+
+
+def drop_events(until: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The same as events: the index before which each event happens, the offsets into the
+    ranges of each event, and the ranges of tokens as start and end."""
+    edges = np.flatnonzero(np.diff(until)) + 1
+    starts = np.concatenate([[0], edges])
+    ends = np.concatenate([edges, [len(until)]])
+    dropped = until[starts] != NEVER
+    starts, ends, times = starts[dropped], ends[dropped], until[starts][dropped]
+    order = np.argsort(times, kind="stable")
+    events, counts = np.unique(times, return_counts=True)
+    offsets = np.concatenate([[0], np.cumsum(counts)])
+    return events, offsets, np.stack([starts[order], ends[order]], axis=1).reshape(-1)
+
+
+@cache
+def _planner():
+    """The compiler of AKV, from the installed package or from the submodule."""
+    try:
+        from sglang.srt.context_system import ir, planner
+    except ImportError:
+        if not SOURCE.is_dir():
+            raise ImportError("run git submodule update --init third_party/AKV") from None
+        sys.path.append(str(SOURCE))
+        from sglang.srt.context_system import ir, planner
+    ir.prewarm_context_layout()
+    return ir, planner
+
+
+def compile_program(prompt_ids: np.ndarray, until: np.ndarray):
+    """AKV's program for a prompt whose tokens are dropped at the given indices."""
+    import torch
+
+    ir, planner = _planner()
+
+    def tensor(values) -> torch.Tensor:
+        # As a list: a tensor made from an empty array has stride 0, which AKV rejects.
+        return torch.tensor(np.asarray(values).tolist(), dtype=torch.int32)
+
+    no_reposition = tensor([])
+    layout = ir.compile_context_layout(
+        tensor(prompt_ids), *map(tensor, drop_events(until)), no_reposition, no_reposition
+    )
+    return planner.ContextProgram(layout, tensor(until))
+
+
+def make_request(prompt_ids: np.ndarray, newest: np.ndarray, condition: Condition) -> dict:
+    """The prompt of a condition. Every condition goes through a context program, including
+    Full, whose program is empty, so that all use the same code of the server. The identity
+    check is the ordinary request without a program."""
+    if condition.rerun:
+        if not condition.visible.all():
+            raise ValueError("only Full can be repeated as an ordinary request")
+        return {"input_ids": prompt_ids.tolist()}
+    if condition.positions is not None:
+        # The text without the other tokens, as after a harness has removed them. The
+        # positions have to be those that this shorter prompt gets.
+        kept = condition.visible
+        contiguous = np.array_equal(condition.positions[kept], np.arange(kept.sum()))
+        if not contiguous or (condition.computed_with & ~kept).any():
+            raise ValueError(f"{condition.name}: not a prompt without some of its tokens")
+        return {"input_ids": prompt_ids[kept].tolist()}
+    program = compile_program(prompt_ids, visible_until(condition, newest))
+    return {"input_ids": prompt_ids.tolist(), "context_program": program.to_json_wire()}
+
+
+def sampling_params(sampling: dict, stop_ids: tuple[int, ...], max_tokens: int, n: int) -> dict:
+    """The recorded settings under the names of SGLang."""
+    sampling = NEUTRAL_SAMPLING | sampling
+    if sampling["repetition_penalty"] != 1:
+        # It can depend on the prompt. If it counted dropped tokens, it would pass information
+        # about them around the cache.
+        raise ValueError("a repetition penalty cannot be measured in AKV")
+    if sampling.get("stop"):
+        raise ValueError("stop strings are not supported")
+    same = ("temperature", "top_p", "min_p", "frequency_penalty", "presence_penalty")
+    return {name: sampling[name] for name in same} | {
+        "top_k": sampling["top_k"] if sampling["top_k"] > 0 else -1,
+        "max_new_tokens": max_tokens,
+        "stop_token_ids": list(stop_ids),
+        "skip_special_tokens": False,
+        "no_stop_trim": True,
+        "n": n,
+    }
+
+
+class ServerError(RuntimeError):
+    pass
+
+
+@dataclass
+class Output:
+    ids: list[int]
+    finished: bool  # it ended by itself and not at the token limit
+
+
+class Akv:
+    """A client for a running server (scripts/serve_akv.sh)."""
+
+    def __init__(self, url: str = "http://localhost:30000", timeout: float = 3600) -> None:
+        self.url, self.timeout = url.rstrip("/"), timeout
+
+    def model(self) -> str:
+        return self._call("/model_info")["model_path"]
+
+    def generate(self, request: dict, params: dict) -> list[Output]:
+        """`n` independent outputs."""
+        answers = self._call("/generate", request | {"sampling_params": params})
+        answers = answers if isinstance(answers, list) else [answers]
+        if len(answers) != params["n"]:
+            raise ServerError(f"{len(answers)} outputs instead of {params['n']}")
+        return [self._output(answer, params["stop_token_ids"]) for answer in answers]
+
+    @staticmethod
+    def _output(answer: dict, stop_ids: list[int]) -> Output:
+        reason = answer["meta_info"]["finish_reason"]
+        if reason["type"] not in ("stop", "length"):
+            raise ServerError(f"the server gave up: {reason}")
+        ids = list(answer["output_ids"])
+        if reason["type"] == "stop" and (not ids or ids[-1] not in stop_ids):
+            ids.append(int(reason["matched"]))  # versions that cut it off
+        return Output(ids, reason["type"] == "stop")
+
+    def _call(self, path: str, body: dict | None = None) -> dict:
+        data = None if body is None else json.dumps(body).encode()
+        headers = {"Content-Type": "application/json"}
+        request = urllib.request.Request(self.url + path, data=data, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as error:
+            message = error.read().decode(errors="replace")
+            raise ServerError(f"HTTP {error.code}: {message}") from error
+        except (OSError, ValueError) as error:
+            raise ServerError(f"the server failed: {error}") from error

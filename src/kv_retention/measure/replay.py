@@ -42,6 +42,7 @@ def replay_step(
     max_tokens: int,
     seed: int = 0,
     conditions: list[Condition] | None = None,
+    thinks: bool = False,
 ) -> Replay:
     """Generate `draws` outputs per condition under shared noise.
 
@@ -93,7 +94,7 @@ def replay_step(
 
     for name in names:
         result.actions[name] = [
-            parse_action(tokenizer.decode(y), finished=y[-1] in stop_ids, answers=answers)
+            parse_action(tokenizer.decode(y), y[-1] in stop_ids, answers, thinks)
             for y in result.outputs[name]
         ]
     keys = {condition.name: condition.key for condition in conditions}
@@ -139,6 +140,7 @@ def main() -> None:
         answers=not run.startswith("swebench"),
         max_tokens=args.max_tokens,
         seed=args.seed,
+        thinks=MODELS[name].thinks,
     )
     for condition, actions in result.actions.items():
         line = {

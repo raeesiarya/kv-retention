@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from kv_retention.trajectories.models import HARMONY, QWEN
+from kv_retention.trajectories.models import HARMONY, MODELS, QWEN
 from kv_retention.trajectories.partition import (
     PartitionError,
     Source,
@@ -10,6 +10,9 @@ from kv_retention.trajectories.partition import (
     harness_messages,
     partition,
 )
+
+from .conftest import GPT_OSS, QWEN3
+from .conftest import QWEN as QWEN_NAME
 
 START, USER, OWN, SYSTEM = QWEN.start, QWEN.user, QWEN.assistant, QWEN.instructions[0]
 P, S, O, N = Source  # noqa: E741
@@ -98,15 +101,49 @@ def test_count_message_turns():
     assert count_message_turns(messages) == 2
 
 
-def test_token_ids_match_the_tokenizers(tokenizers):
-    for tokenizer, chat_format, start in zip(
-        tokenizers.values(), (QWEN, HARMONY), ("<|im_start|>", "<|start|>"), strict=True
-    ):
-        assert tokenizer.convert_tokens_to_ids(start) == chat_format.start
-        assert tokenizer.encode("user", add_special_tokens=False) == [chat_format.user]
-        assert tokenizer.encode("assistant", add_special_tokens=False) == [chat_format.assistant]
-        opening = tokenizer.encode("\n<tool_response>\ntext", add_special_tokens=False)
-        assert tuple(opening[: len(chat_format.tool_response)]) == chat_format.tool_response
-        names = ("system", "developer")[: len(chat_format.instructions)]
-        for name, token in zip(names, chat_format.instructions, strict=True):
-            assert tokenizer.encode(name, add_special_tokens=False) == [token]
+def test_empty_messages_are_turns_where_the_template_renders_them():
+    messages = [{"role": "user", "content": "q"}, {"role": "assistant", "content": ""}]
+    messages += [{"role": "user", "content": "e"}, {"role": "assistant", "content": "b"}]
+    assert (count_message_turns(messages), count_message_turns(messages, True)) == (1, 2)
+
+
+@pytest.mark.parametrize(
+    ("name", "start"),
+    [(QWEN_NAME, "<|im_start|>"), (QWEN3, "<|im_start|>"), (GPT_OSS, "<|start|>")],
+)
+def test_token_ids_match_the_tokenizers(tokenizers, name, start):
+    tokenizer, chat_format = tokenizers[name], MODELS[name].chat_format
+    assert tokenizer.convert_tokens_to_ids(start) == chat_format.start
+    assert tokenizer.encode("user", add_special_tokens=False) == [chat_format.user]
+    assert tokenizer.encode("assistant", add_special_tokens=False) == [chat_format.assistant]
+    opening = tokenizer.encode("\n<tool_response>\ntext", add_special_tokens=False)
+    assert tuple(opening[: len(chat_format.tool_response)]) == chat_format.tool_response
+    names = ("system", "developer")[: len(chat_format.instructions)]
+    for role, token in zip(names, chat_format.instructions, strict=True):
+        assert tokenizer.encode(role, add_special_tokens=False) == [token]
+
+
+def test_qwen3_context_with_reasoning(tokenizers):
+    """An answer that is cut off in its reasoning is an empty message in the next prompt."""
+    tokenizer, model = tokenizers[QWEN3], MODELS[QWEN3]
+    function = {"name": "bash", "arguments": {"command": "ls"}}
+    call = {"role": "assistant", "content": "", "reasoning_content": "thought"}
+    messages = [
+        {"role": "user", "content": "q"},
+        call | {"tool_calls": [{"type": "function", "function": function}]},
+        {"role": "tool", "content": "observed"},
+        {"role": "assistant", "content": ""},
+        {"role": "user", "content": "format error"},
+    ]
+    for count in (3, 5):
+        text = tokenizer.apply_chat_template(
+            messages[:count], add_generation_prompt=True, tokenize=False
+        )
+        assert text.endswith("<|im_start|>assistant\n<think>\n")
+        ids = np.array(tokenizer.encode(text, add_special_tokens=False))
+        source, turn = partition(ids, model.chat_format)
+        assert count_turns(turn) == count_message_turns(messages[:count], True) == count // 2
+        assert "observed" in tokenizer.decode(ids[source == (N if count == 3 else O)])
+        marked = tokenizer.decode(ids[harness_messages(ids, source, model.chat_format)])
+        assert ("format error" in marked) == (count == 5) and "observed" not in marked
+        assert ("thought" in tokenizer.decode(ids[source == S])) == (count == 3)

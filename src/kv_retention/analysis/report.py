@@ -1,4 +1,5 @@
-"""Tables of the states, depth and location, with the calibration next to them.
+"""Tables of the results, with the calibration next to them. The main results are distances
+between distributions of the action.
 
     uv run python -m kv_retention.analysis.report data/results/RUN --known data/results/known.json
 
@@ -12,7 +13,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from kv_retention.cache.conditions import ORDER
-from kv_retention.measure.estimators import STATES, estimate
+from kv_retention.measure.estimators import PARTS, STATES, estimate
 from kv_retention.trajectories.store import write_json
 
 STEP_BINS = (0, 5, 10, 20, 40, 80)
@@ -23,6 +24,7 @@ LENGTH_BINS = (0, 4096, 8192, 16384, 32768, 65536)
 WARN_ERROR = 0.05
 WARN_KNOWN = 0.9
 WARN_SOLVED = 0.5
+WARN_SELF = 0.1  # below this, actions hardly repeat and their distance says little
 
 
 DISTRIBUTIONS = [
@@ -68,10 +70,50 @@ BREAKDOWNS = {
 }
 
 
+def distribution_warnings(values: dict) -> list[str]:
+    """The same checks for results without shared noise."""
+    found = []
+    repeated = values.get("self_full")
+    if repeated and repeated["estimate"] < WARN_SELF:
+        found.append(
+            f"two draws of Full agree in {repeated['estimate']:.1%} of the pairs only, so the "
+            "distances are small for any condition: use the tool_ values (self_full)"
+        )
+    again = values.get("distance_full_again")
+    if again and again["estimate"] > WARN_ERROR:
+        found.append("Full differs from an ordinary request of Full (distance_full_again)")
+    control = values.get("control_distance")
+    if control and (control["interval"] is None or control["interval"][0] <= 0):
+        found.append(
+            "dropping random tokens is not clearly worse than dropping O_t (control_distance)"
+        )
+    return found
+
+
+def answer_warnings(answers: dict) -> list[str]:
+    """Known tasks that did not come out as designed."""
+    found = []
+    for design, result in answers.items():
+        solved = result["right"]["full"]
+        if solved < WARN_SOLVED:
+            found.append(f"known {design}: Full is right in only {solved:.1%} of the draws")
+            continue
+        for condition, expected in result["expected"].items():
+            share = result["right"][condition] / solved
+            if (share < WARN_KNOWN) if expected else (share > 1 - WARN_KNOWN):
+                found.append(
+                    f"known {design}: {condition} is right in {result['right'][condition]:.1%} "
+                    f"of the draws, and should {'' if expected else 'not '}be"
+                )
+    return found
+
+
 def warnings(main: dict, known: dict | None) -> list[str]:
     """What to look at before the results are used."""
     found = []
     values = main["estimates"]
+    if "E_full" not in values:
+        found += distribution_warnings(values)
     for name, meaning in (
         ("epsilon", "Full disagrees with itself"),
         ("eta", "nesting is violated"),
@@ -87,7 +129,8 @@ def warnings(main: dict, known: dict | None) -> list[str]:
         found.append(f"{malformed['estimate']:.1%} of the actions of Full are malformed")
     if known is None:
         return [*found, "the known states were not measured"]
-    for design, result in known["designs"].items():
+    found += answer_warnings(known.get("answers", {}))
+    for design, result in known.get("designs", {}).items():
         if result["solved"] < WARN_SOLVED * result["draws"]:
             found.append(f"known {design}: only {result['solved']}/{result['draws']} draws solved")
         if result["solved"] and result["states"][design] < WARN_KNOWN:
@@ -97,8 +140,7 @@ def warnings(main: dict, known: dict | None) -> list[str]:
 
 def make_report(steps: list[dict], known: dict | None = None, resamples: int = 10_000) -> dict:
     """The main results are over the steps with old tool responses. At the other steps
-    Text, Kv and Full are the same computation, so they are reflex or written by
-    construction."""
+    Text, Kv and Full are the same computation, so nothing can depend on them."""
     main = [step for step in steps if step["tokens"]["O"] > 0]
     report = {
         "main": estimate(main, resamples),
@@ -134,7 +176,7 @@ def write_table(report: dict, path: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Report the measured states.")
+    parser = argparse.ArgumentParser(description="Report the results.")
     parser.add_argument("results", type=Path)
     parser.add_argument("--known", type=Path, help="output of kv_retention.calibration.known")
     args = parser.parse_args()
@@ -148,17 +190,37 @@ def main() -> None:
     result = report["main"]
     print(f"{result['steps']} steps with old tool responses, {result['trajectories']} trajectories")
     print("The interval is over trajectories.")
-    prefixes = ("E_depth_", "E_rolling_", "loss_", "gain_", "depth_first_", "depth_lasting_")
+    prefixes = (
+        "E_depth_",
+        "E_rolling_",
+        "loss_rolling_",
+        "gain_",
+        "depth_first_",
+        "depth_lasting_",
+    )
+    distances = ("distance_depth_", "distance_rolling_", "loss_distance_", "restored_")
     sections = {
-        "States, for the same action": STATES,
-        "States, for the same tool": [f"tool_{name}" for name in STATES],
+        "What brings the action to that of Full (sums to distance_new)": PARTS,
+        "The same for the tool": [f"tool_{name}" for name in PARTS],
         "Distribution of the action against Full": DISTRIBUTIONS,
-        "Restoring by causal prefill": ("nu", "nu_distance", "tool_nu", "tool_nu_distance"),
-        "Deviations of the calibration": ("epsilon", "eta", "delta", "position_change"),
+        "Restoring by causal prefill": ("nu_distance", "tool_nu_distance", "nu", "tool_nu"),
+        "Depth and rolling cache": [n for n in result["estimates"] if n.startswith(distances)],
+        "Calibration of the distances": (
+            "distance_full_again",
+            "control_distance",
+            "position_distance",
+        ),
+        "States of single draws, for the same action": STATES,
+        "States of single draws, for the same tool": [f"tool_{name}" for name in STATES],
+        "Calibration of the states": ("epsilon", "eta", "delta", "position_change"),
         "Memory": ("gamma", "pi_old", "pi_old_without_harness", "phi_first", "phi_lasting"),
-        "Depth and location": [n for n in result["estimates"] if n.startswith(prefixes)],
+        "Depth and location, for single draws": [
+            n for n in result["estimates"] if n.startswith(prefixes)
+        ],
     }
     for title, names in sections.items():
+        if not any(name in result["estimates"] for name in names):
+            continue  # not measured
         print(f"\n{title}")
         for name in names:
             value = result["estimates"].get(name)
@@ -166,6 +228,9 @@ def main() -> None:
                 interval = value["interval"]
                 shown = "" if interval is None else f"[{interval[0]:.3f}, {interval[1]:.3f}]"
                 print(f"  {name:26} {value['estimate']:9.3f}  {shown}")
+    for design, answers in (known or {}).get("answers", {}).items():
+        shares = "  ".join(f"{c} {share:.0%}" for c, share in answers["right"].items())
+        print(f"\nknown {design}, right answers: {shares}")
     for warning in report["warnings"]:
         print(f"\nWARNING: {warning}")
 

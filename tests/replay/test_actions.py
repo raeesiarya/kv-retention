@@ -57,6 +57,17 @@ def test_malformed_outputs_are_one_action(text):
     assert action(text) == MALFORMED
 
 
+def test_output_that_begins_inside_of_the_reasoning():
+    def thinking(text, finished=True):
+        return parse_action(text, finished, True, thinks=True)
+
+    call = hermes({"command": "ls"}, before="")
+    mentioned = hermes({"command": "rm"}, before="I could write")
+    assert thinking(f"{mentioned}\n</think>\n\n{call}") == action(call)
+    assert thinking(mentioned) == MALFORMED  # the reasoning never ended
+    assert thinking("Hm.\n</think>\n\nExact Answer: Ida<|im_end|>").content == ("ida",)
+
+
 def test_text_without_a_call():
     text = "The bug is fixed.<|im_end|>"
     assert action(text).kind == "answer"

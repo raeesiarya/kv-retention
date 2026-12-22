@@ -89,12 +89,29 @@ def step_conditions(call: ModelCall, random, layer_types: list[str], analyses) -
     return conditions
 
 
-def describe_step(trajectory: Trajectory, index: int, tokenizer, stop_ids, answers) -> dict:
+def control_random(seed: int, name: str) -> np.random.Generator:
+    """The source of the random control of one step."""
+    digest = hashlib.sha256(f"control/{seed}/{name}".encode()).digest()
+    return np.random.default_rng(int.from_bytes(digest[:16], "big"))
+
+
+def output_limit(call: ModelCall, max_tokens: int, context_limit: int) -> int:
+    limit = call.sampling.get("max_tokens") or call.sampling.get("max_completion_tokens")
+    limit = min(limit or max_tokens, max_tokens, context_limit - len(call.prompt_ids))
+    if limit < 1:
+        raise ValueError(f"call {call.index}: the prompt is longer than the context limit")
+    return limit
+
+
+def describe_step(
+    trajectory: Trajectory, index: int, tokenizer, settings: Model, answers: bool
+) -> dict:
     """What the results are broken down by."""
 
     def recorded(call: ModelCall) -> str:
-        finished = len(call.output_ids) > 0 and int(call.output_ids[-1]) in stop_ids
-        return tool_label(parse_action(tokenizer.decode(call.output_ids), finished, answers))
+        finished = len(call.output_ids) > 0 and int(call.output_ids[-1]) in settings.stop_ids
+        text = tokenizer.decode(call.output_ids)
+        return tool_label(parse_action(text, finished, answers, settings.thinks))
 
     call = trajectory.steps[index]
     counts = [int((call.source == value).sum()) for value in Source]
@@ -114,7 +131,7 @@ def describe_step(trajectory: Trajectory, index: int, tokenizer, stop_ids, answe
     }
 
 
-def _start(out: Path, config: dict) -> None:
+def start_results(out: Path, config: dict) -> None:
     """Results of different settings or versions are not mixed in one directory."""
     out.mkdir(parents=True, exist_ok=True)
     path = out / "config.json"
@@ -157,7 +174,7 @@ def measure_run(
         "kv_bytes_per_token": kv_bytes_per_token(text_config),
         "versions": versions | {"python": platform.python_version()},
     }
-    _start(out, config)
+    start_results(out, config)
     layer_types = getattr(text_config, "layer_types", None)
     layer_types = layer_types or ["full_attention"] * text_config.num_hidden_layers
     directories = trajectory_directories(run)[shard[0] :: shard[1]]
@@ -168,12 +185,7 @@ def measure_run(
             if path.exists():
                 continue
             name = f"{run.name}/{directory.name}/{call.index}"
-            digest = hashlib.sha256(f"control/{seed}/{name}".encode()).digest()
-            random = np.random.default_rng(int.from_bytes(digest[:16], "big"))
-            limit = call.sampling.get("max_tokens") or call.sampling.get("max_completion_tokens")
-            limit = min(limit or max_tokens, max_tokens, context_limit - len(call.prompt_ids))
-            if limit < 1:
-                raise ValueError(f"{name}: the prompt is longer than the context limit")
+            random = control_random(seed, name)
             started = time.time()
             result = replay_step(
                 model,
@@ -183,11 +195,12 @@ def measure_run(
                 draws=draws,
                 stop_ids=settings.stop_ids,
                 answers=answers,
-                max_tokens=limit,
+                max_tokens=output_limit(call, max_tokens, context_limit),
                 seed=seed,
                 conditions=step_conditions(call, random, layer_types, analyses),
+                thinks=settings.thinks,
             )
-            step = describe_step(trajectory, index, tokenizer, settings.stop_ids, answers)
+            step = describe_step(trajectory, index, tokenizer, settings, answers)
             step["seconds"] = round(time.time() - started, 2)
             step["conditions"] = {
                 condition: {

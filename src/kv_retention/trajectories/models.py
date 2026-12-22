@@ -20,6 +20,11 @@ class ChatFormat:
     # What follows the role `user` if the message holds tool responses. Empty if tool
     # responses never have this role.
     tool_response: tuple[int, ...] = ()
+    # The length of the generation prefix that opens an output, at most.
+    prefix: int = 3
+    # Whether a message without text and tool calls is still rendered, as an empty one. It
+    # can hold reasoning that the template leaves out.
+    empty_messages: bool = False
 
 
 # <|im_start|>, then "user", "assistant", "system"; "\n<tool_response" without its ">",
@@ -30,6 +35,16 @@ QWEN = ChatFormat(
     assistant=77091,
     instructions=(8948,),
     tool_response=(198, 27, 14172, 9655),
+)
+# The same, but <tool_response> is a token of its own, and the prefix ends with "<think>\n".
+QWEN3_THINKING = ChatFormat(
+    start=151644,
+    user=872,
+    assistant=77091,
+    instructions=(8948,),
+    tool_response=(198, 151665),
+    prefix=5,
+    empty_messages=True,
 )
 # <|start|>, then "user", "assistant", "system", "developer"
 HARMONY = ChatFormat(start=200006, user=1428, assistant=173781, instructions=(17360, 77944))
@@ -53,6 +68,8 @@ class Model:
     stop_ids: tuple[int, ...]
     # The sampling part of generation_config.json on Hugging Face.
     generation_config: dict = field(default_factory=dict)
+    # Whether an output begins inside of the reasoning, which ends at </think>.
+    thinks: bool = False
 
     @property
     def default_sampling(self) -> dict:
@@ -64,6 +81,12 @@ MODELS = {
         QWEN,
         (151645, 151643),
         {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.05},
+    ),
+    "Qwen/Qwen3-30B-A3B-Thinking-2507": Model(
+        QWEN3_THINKING,
+        (151645, 151643),
+        {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
+        thinks=True,
     ),
     "openai/gpt-oss-20b": Model(HARMONY, (200002, 199999, 200012)),
     "openai/gpt-oss-120b": Model(HARMONY, (200002, 199999, 200012)),

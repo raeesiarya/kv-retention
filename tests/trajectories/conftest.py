@@ -10,6 +10,7 @@ from kv_retention.trajectories.models import MODELS
 from kv_retention.trajectories.proxy import Recorder, make_server
 
 QWEN = "Qwen/Qwen2.5-7B-Instruct-1M"
+QWEN3 = "Qwen/Qwen3-30B-A3B-Thinking-2507"
 GPT_OSS = "openai/gpt-oss-20b"
 TASKS = {"1": "Who wrote it?", "12": "Who wrote it? And when?", "a__b-3": "Fix the bug."}
 
@@ -18,7 +19,7 @@ TASKS = {"1": "Who wrote it?", "12": "Who wrote it? And when?", "a__b-3": "Fix t
 def tokenizers():
     transformers = pytest.importorskip("transformers")
     try:
-        return {m: transformers.AutoTokenizer.from_pretrained(m) for m in (QWEN, GPT_OSS)}
+        return {m: transformers.AutoTokenizer.from_pretrained(m) for m in (QWEN, QWEN3, GPT_OSS)}
     except OSError as error:
         pytest.skip(f"tokenizers are not available: {error}")
 

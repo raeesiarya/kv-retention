@@ -10,14 +10,14 @@ from kv_retention.analysis.report import load_steps, make_report  # noqa: E402
 from kv_retention.cache.conditions import four_conditions, latest_tool_responses  # noqa: E402
 from kv_retention.cache.restricted import condition_states  # noqa: E402
 from kv_retention.calibration.controls import control_conditions  # noqa: E402
-from kv_retention.calibration.known import DESIGNS, as_call, make_task  # noqa: E402
+from kv_retention.calibration.known import RIGHT, as_call, make_task  # noqa: E402
 from kv_retention.measure import run as runner  # noqa: E402
 from kv_retention.measure.run import measure_run, tool_label, tool_labels  # noqa: E402
-from kv_retention.trajectories.models import HARMONY, MODELS, QWEN, Model  # noqa: E402
+from kv_retention.trajectories.models import HARMONY, MODELS, QWEN, QWEN3_THINKING, Model  # noqa: E402
 from kv_retention.trajectories.partition import Source  # noqa: E402
 from kv_retention.trajectories.store import ModelCall, save_call  # noqa: E402
 
-from ..trajectories.conftest import GPT_OSS, tokenizers  # noqa: E402, F401
+from ..trajectories.conftest import GPT_OSS, QWEN3, tokenizers  # noqa: E402, F401
 from ..trajectories.conftest import QWEN as QWEN_NAME  # noqa: E402
 from .conftest import SOURCE, VOCABULARY, N, O, P, S  # noqa: E402
 
@@ -147,17 +147,19 @@ def test_tool_label():
     assert tool_label(two) == "bash:ls" and tool_labels(two) == "bash:ls + bash:cat"
 
 
-@pytest.mark.parametrize(("name", "chat_format"), [(QWEN_NAME, QWEN), (GPT_OSS, HARMONY)])
+@pytest.mark.parametrize(
+    ("name", "chat_format"), [(QWEN_NAME, QWEN), (QWEN3, QWEN3_THINKING), (GPT_OSS, HARMONY)]
+)
 def test_known_tasks_have_the_code_where_the_design_says(tokenizers, name, chat_format):  # noqa: F811
     tokenizer = tokenizers[name]
     assert MODELS[name].chat_format == chat_format
-    expected = {"reflex": {N}, "written": {S, O}, "raw": {O}}
-    for design in DESIGNS:
+    expected = {"reflex": {N}, "written": {S, O}, "raw": {O}, "latent": {O}}
+    for design in RIGHT:
         task = make_task(design, np.random.default_rng(0))
         call = as_call(task, tokenizer, MODELS[name])
         texts = {s: tokenizer.decode(call.prompt_ids[call.source == s]) for s in Source}
         assert {s for s in Source if task.code in texts[s]} == expected[design]
-        assert "with the code of this item" in texts[N]
+        assert "Call the tool submit with the code of" in texts[N]
         assert not call.harness.any()
 
 

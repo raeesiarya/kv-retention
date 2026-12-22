@@ -165,7 +165,9 @@ class Recorder:
         call.output_ids = np.array(output_ids, dtype=np.int32)
         try:
             source, turn = partition(call.prompt_ids, self.model.chat_format)
-            expected = count_message_turns(call.request["messages"])
+            expected = count_message_turns(
+                call.request["messages"], self.model.chat_format.empty_messages
+            )
             if count_turns(turn) != expected:
                 raise PartitionError(
                     f"{count_turns(turn)} turns in the token ids, {expected} in the messages"

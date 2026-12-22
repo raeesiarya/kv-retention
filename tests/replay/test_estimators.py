@@ -235,3 +235,47 @@ def test_rolling_and_mixed_by_hand():
 
 def test_bins():
     assert [_bin(x, (0, 5, 10)) for x in (0, 4, 5, 10, 99)] == ["0-4", "0-4", "5-9", "10+", "10+"]
+
+
+def without_noise(step):
+    """The same step as measured in AKV, where every condition has draws of its own."""
+    for condition in step["conditions"].values():
+        del condition["agreement"], condition["token_agreement"]
+    return step
+
+
+def test_parts_by_hand():
+    step = without_noise(make_step("a", *[[0, 0]] * 3))
+    step = with_actions(step, full="aa", kv="aa", text="bb", new="cc", full_again="aa")
+    step = with_actions(step, random_control="dd", text_contiguous="aa")
+    values = {k: v["estimate"] for k, v in estimate([step])["estimates"].items()}
+    # The cache brings the action to that of Full, and the text alone does not.
+    assert [values[f"part_{x}"] for x in ("text", "cache", "responses")] == [0, 1, 0]
+    assert values["nu_distance"] == 1 and values["distance_full_again"] == 0
+    assert (values["control_distance"], values["position_distance"]) == (1, -1)
+    assert values["tool_part_cache"] == 0
+    assert not {"raw", "nu", "E_kv", "eta", "phi_first"} & set(values)
+
+
+def test_warnings_without_shared_noise():
+    def result(**actions):
+        steps = [without_noise(make_step(t, *[[0] * 4] * 3)) for t in "abc"]
+        return estimate([with_actions(s, **actions) for s in steps], 100)
+
+    same = {"full": "aaaa", "kv": "aaaa", "full_again": "aaaa"}
+    right = {"new": 0.0, "text": 0.0, "kv": 0.0, "full": 0.9}
+    expected = {"new": False, "text": False, "kv": False, "full": True}
+    answers = {"raw": {"draws": 10, "right": right, "expected": expected}}
+    good = result(**same, random_control="bbbb")
+    assert warnings(good, {"answers": answers}) == []
+    right["kv"] = 0.5
+    (found,) = warnings(good, {"answers": answers})
+    assert "known raw: kv" in found
+    right["full"] = 0.1
+    (found,) = warnings(good, {"answers": answers})
+    assert "Full is right in only" in found
+    bad = result(**same | {"full_again": "bbbb"}, random_control="aaaa")
+    found = warnings(bad, {"answers": {}})
+    assert [w.split()[-1] for w in found] == ["(distance_full_again)", "(control_distance)"]
+    unique = result(full="abcd", kv="abcd", full_again="abcd", random_control="efgh")
+    assert "(self_full)" in warnings(unique, {"answers": {}})[0]
