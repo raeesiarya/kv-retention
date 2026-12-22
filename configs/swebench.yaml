@@ -1,0 +1,12 @@
+# Merged over the swebench.yaml that ships with mini-swe-agent, see scripts/record.sh.
+agent:
+  # mini-swe-agent 3 compacts the context by default. The trajectories need all of it.
+  context:
+    context_class: full
+  cost_limit: 0
+model:
+  cost_tracking: ignore_errors
+  model_kwargs:
+    api_base: http://localhost:8100/v1
+    api_key: EMPTY
+    timeout: 3600
