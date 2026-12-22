@@ -12,17 +12,7 @@ from kv_retention.cache.conditions import ORDER
 from kv_retention.calibration.controls import IDENTITY, POSITIONS, RANDOM
 
 STATES = ("reflex", "written", "latent", "raw")
-SUMS = (
-    "steps",
-    *STATES,
-    *(f"E_{name}" for name in (*ORDER, IDENTITY, RANDOM, POSITIONS)),
-    *(f"alpha_{name}" for name in ORDER),
-    *(f"malformed_{name}" for name in ORDER),
-    "eta",
-    "old_tokens",
-    "harness_tokens",
-    "tokens",
-)
+MIXED = ("near_", "far_", "upper_", "lower_", "full_layers", "window_layers")
 
 
 def state_distribution(agreement: np.ndarray) -> np.ndarray:
@@ -36,42 +26,91 @@ def violates_nesting(agreement: np.ndarray) -> np.ndarray:
     return (np.maximum.accumulate(agreement, axis=0) & ~agreement).any(axis=0)
 
 
-def step_sums(step: dict) -> np.ndarray:
-    """The contribution of one step to every sum."""
+def depths(conditions) -> list[str]:
+    """The names of the depth conditions, from no visible tool response to all of them."""
+    middle = sorted((c for c in conditions if c.startswith("depth_")), key=lambda c: int(c[6:]))
+    return ["kv", *middle, "full"] if middle else []
+
+
+def depth_of_draws(agreement: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """For every draw, the index of the first depth that agrees with Full, and of the first
+    depth from which all larger ones agree too. `agreement` is depths by draws.
+
+    The first can be a chance agreement, so it is a lower end. The second is an upper end.
+    If the two are far apart, the depth is not well defined.
+    """
+    lasting = np.logical_and.accumulate(agreement[::-1], axis=0)[::-1]
+    return np.argmax(agreement, axis=0), np.argmax(lasting, axis=0)
+
+
+def step_values(step: dict) -> dict[str, float]:
+    """What one step contributes to every sum."""
     conditions = step["conditions"]
     e = {name: np.array(c["agreement"], dtype=bool) for name, c in conditions.items()}
-    four = np.stack([e[name] for name in ORDER])
-    if not four[3].all():
-        raise ValueError("Full must agree with itself")
-    values = {"steps": 1.0} | dict(zip(STATES, state_distribution(four), strict=True))
-    values |= {f"E_{name}": e[name].mean() for name in (*ORDER, IDENTITY, RANDOM, POSITIONS)}
-    for name in ORDER:
-        values[f"alpha_{name}"] = np.mean(conditions[name]["token_agreement"])
-        malformed = [action[0] == "malformed" for action in conditions[name]["actions"]]
-        values[f"malformed_{name}"] = np.mean(malformed)
-    values["eta"] = violates_nesting(four).mean()
-    values["old_tokens"] = step["tokens"]["O"]
-    values["harness_tokens"] = step["harness_tokens_in_old"]
-    values["tokens"] = sum(step["tokens"].values())
-    return np.array([values[name] for name in SUMS], dtype=float)
-
-
-def derive(sums: np.ndarray) -> dict[str, np.ndarray]:
-    """All estimates from the sums, which are in the last dimension."""
-    total = {name: sums[..., i] for i, name in enumerate(SUMS)}
-    with np.errstate(divide="ignore", invalid="ignore"):
-        mean = {name: value / total["steps"] for name, value in total.items()}
-        result = {name: mean[name] for name in (*STATES, *SUMS[5:]) if "tokens" not in name}
-        # Eq. 9. Undefined if Text always agrees with Full.
-        result["gamma"] = np.where(
-            mean["E_text"] < 1, (mean["E_kv"] - mean["E_text"]) / (1 - mean["E_text"]), np.nan
+    # Weaker than Eq. 4: the same tools, with any arguments.
+    tools = {
+        name: np.array(
+            [a == b for a, b in zip(c["tools"], conditions["full"]["tools"], strict=True)]
         )
-        result["pi_old"] = total["old_tokens"] / total["tokens"]  # Eq. 10
-        without = total["old_tokens"] - total["harness_tokens"]
-        result["pi_old_without_harness"] = without / total["tokens"]
+        for name, c in conditions.items()
+    }
+    values = {"steps": 1.0}
+    for prefix, agreement in (("", e), ("tool_", tools)):
+        four = np.stack([agreement[name] for name in ORDER])
+        if not four[3].all():
+            raise ValueError("Full must agree with itself")
+        shares = state_distribution(four)
+        values |= {prefix + s: z for s, z in zip(STATES, shares, strict=True)}
+        values |= {f"{prefix}E_{name}": x.mean() for name, x in agreement.items()}
+    for name, condition in conditions.items():
+        values[f"alpha_{name}"] = np.mean(condition["token_agreement"])
+        malformed = [action[0] == "malformed" for action in condition["actions"]]
+        values[f"malformed_{name}"] = np.mean(malformed)
+    values["eta"] = violates_nesting(np.stack([e[name] for name in ORDER])).mean()
+
+    if names := depths(conditions):
+        short = [name.removeprefix("depth_") for name in names]
+        restored = [0, *(step["restored"][k] for k in short[1:])]
+        values |= {f"restored_{k}": x for k, x in zip(short, restored, strict=True)}
+        found = depth_of_draws(np.stack([e[name] for name in names]))
+        for kind, index in zip(("first", "lasting"), found, strict=True):
+            share = np.bincount(index, minlength=len(names)) / len(index)
+            values |= {f"depth_{kind}_{k}": x for k, x in zip(short, share, strict=True)}
+            values[f"phi_{kind}"] = share @ restored  # Eq. 10
+    values["_old"] = step["tokens"]["O"]
+    values["_harness"] = step["harness_tokens_in_old"]
+    values["_tokens"] = sum(step["tokens"].values())
+    return values
+
+
+def derive(total: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """All estimates from the sums over steps."""
+    mean = {name: value / total["steps"] for name, value in total.items()}
+    result = {name: x for name, x in mean.items() if name != "steps" and name[0] != "_"}
+    gain = mean["E_kv"] - mean["E_text"]
+
+    def ratio(a, b):
+        """a / b where b is positive. Otherwise the ratio is undefined."""
+        return np.divide(a, b, out=np.full(np.shape(b), np.nan), where=b > 1e-12)
+
+    result["gamma"] = ratio(gain, 1 - mean["E_text"])  # Eq. 9
+    result["pi_old"] = ratio(total["_old"], total["_tokens"])  # Eq. 10
+    result["pi_old_without_harness"] = ratio(total["_old"] - total["_harness"], total["_tokens"])
     result["epsilon"] = 1 - mean[f"E_{IDENTITY}"]
     result["delta"] = mean["E_kv"] - mean[f"E_{RANDOM}"]
     result["position_change"] = mean[f"E_{POSITIONS}"] - mean["E_text"]
+    result["gain_kv"] = gain
+    for name in [n[2:] for n in mean if n.startswith("E_")]:
+        if name.startswith("rolling_"):
+            # The same tokens are visible, but none was dropped before this step. A rolling
+            # cache of k responses includes the newest one, which is not an old one.
+            old = int(name[8:]) - 1
+            same = "E_kv" if old == 0 else f"E_depth_{old}"
+            if same in mean:
+                result[f"loss_{name}"] = mean[same] - mean[f"E_{name}"]
+        elif name.startswith(MIXED):
+            result[f"gain_{name}"] = mean[f"E_{name}"] - mean["E_text"]
+            result[f"recovered_{name}"] = ratio(result[f"gain_{name}"], gain)
     return result
 
 
@@ -79,25 +118,29 @@ def estimate(
     steps: list[dict], resamples: int = 10_000, level: float = 0.95, seed: int = 0
 ) -> dict:
     """Every estimate with its percentile interval. The interval is None for fewer than two
-    trajectories, and if the estimate is undefined in more than 1 % of the resamples."""
+    trajectories, and if the estimate is undefined in more than 1 % of the resamples.
+
+    Quantities that some of the steps do not have are left out."""
     if not steps:
         return {"steps": 0, "trajectories": 0, "estimates": {}}
+    values = [step_values(step) for step in steps]
+    names = [name for name in values[0] if all(name in v for v in values)]
     tasks = sorted({step["task"] for step in steps})
     row = {task: i for i, task in enumerate(tasks)}
-    sums = np.zeros((len(tasks), len(SUMS)))
-    for step in steps:
-        sums[row[step["task"]]] += step_sums(step)
-    points = derive(sums.sum(0))
+    sums = np.zeros((len(tasks), len(names)))
+    for step, value in zip(steps, values, strict=True):
+        sums[row[step["task"]]] += [value[name] for name in names]
+    points = derive(dict(zip(names, sums.sum(0), strict=True)))
     random = np.random.default_rng(seed)
     weights = random.multinomial(len(tasks), np.full(len(tasks), 1 / len(tasks)), resamples)
-    replicates = derive(weights @ sums)
+    replicates = derive(dict(zip(names, (weights @ sums).T, strict=True)))
     tail = (1 - level) / 2
     estimates = {}
     for name, point in points.items():
-        values = replicates[name][np.isfinite(replicates[name])]
+        finite = replicates[name][np.isfinite(replicates[name])]
         interval = None
-        if len(tasks) > 1 and len(values) >= 0.99 * resamples:
-            interval = [float(x) for x in np.quantile(values, [tail, 1 - tail])]
+        if len(tasks) > 1 and len(finite) >= 0.99 * resamples:
+            interval = [float(x) for x in np.quantile(finite, [tail, 1 - tail])]
         value = float(point) if np.isfinite(point) else None
         estimates[name] = {"estimate": value, "interval": interval}
     return {"steps": len(steps), "trajectories": len(tasks), "estimates": estimates}

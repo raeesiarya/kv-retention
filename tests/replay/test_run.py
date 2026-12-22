@@ -7,12 +7,12 @@ torch = pytest.importorskip("torch")
 
 from kv_retention.actions.parse import MALFORMED, Action  # noqa: E402
 from kv_retention.analysis.report import load_steps, make_report  # noqa: E402
-from kv_retention.cache.conditions import four_conditions  # noqa: E402
+from kv_retention.cache.conditions import four_conditions, latest_tool_responses  # noqa: E402
 from kv_retention.cache.restricted import condition_states  # noqa: E402
 from kv_retention.calibration.controls import control_conditions  # noqa: E402
 from kv_retention.calibration.known import DESIGNS, as_call, make_task  # noqa: E402
 from kv_retention.measure import run as runner  # noqa: E402
-from kv_retention.measure.run import measure_run, tool_label  # noqa: E402
+from kv_retention.measure.run import measure_run, tool_label, tool_labels  # noqa: E402
 from kv_retention.trajectories.models import HARMONY, MODELS, QWEN, Model  # noqa: E402
 from kv_retention.trajectories.partition import Source  # noqa: E402
 from kv_retention.trajectories.store import ModelCall, save_call  # noqa: E402
@@ -118,6 +118,19 @@ def test_an_interrupted_or_divided_run_gives_the_same_results(model, tmp_path, m
     assert values["epsilon"]["estimate"] == 0
     shares = [values[name]["estimate"] for name in ("reflex", "written", "latent", "raw")]
     assert sum(shares) == pytest.approx(1)
+    for kind in ("first", "lasting"):
+        shares = [v["estimate"] for k, v in values.items() if k.startswith(f"depth_{kind}_")]
+        assert len(shares) == 9 and sum(shares) == pytest.approx(1)
+    assert values["phi_first"]["estimate"] <= values["phi_lasting"]["estimate"]
+    assert {"loss_rolling_12", "gain_near_32", "gain_upper_50"} <= set(values)
+    assert ("gain_full_layers" in values) == (model.config.sliding_window is not None)
+    # At these steps there are no more than two old responses.
+    assert values["E_depth_2"]["estimate"] == 1
+
+    measure_run(run, tmp_path / "states", *arguments, draws=3, analyses=())
+    for path, step in results(tmp_path / "states").items():
+        assert len(step["conditions"]) == 7
+        assert step["conditions"].items() <= whole[path]["conditions"].items()
 
 
 def test_tool_label():
@@ -130,6 +143,8 @@ def test_tool_label():
     assert tool_label(bash("")) == "bash"
     assert tool_label(Action("call", (("search", '{"q": "x"}'),))) == "search"
     assert tool_label(MALFORMED) == "malformed"
+    two = Action("call", (*bash("ls -l").content, *bash("cat x").content))
+    assert tool_label(two) == "bash:ls" and tool_labels(two) == "bash:ls + bash:cat"
 
 
 @pytest.mark.parametrize(("name", "chat_format"), [(QWEN_NAME, QWEN), (GPT_OSS, HARMONY)])
@@ -144,3 +159,14 @@ def test_known_tasks_have_the_code_where_the_design_says(tokenizers, name, chat_
         assert {s for s in Source if task.code in texts[s]} == expected[design]
         assert "with the code of this item" in texts[N]
         assert not call.harness.any()
+
+
+@pytest.mark.parametrize("depth", [1, 2, 4])
+def test_known_depth_is_the_place_of_the_table(tokenizers, depth):  # noqa: F811
+    task = make_task("raw", np.random.default_rng(0), depth=depth)
+    call = as_call(task, tokenizers[QWEN_NAME], MODELS[QWEN_NAME])
+    code = tokenizers[QWEN_NAME].encode(task.code, add_special_tokens=False)
+    for k in range(1, depth + 1):
+        ids = call.prompt_ids[latest_tool_responses(call.source, call.turn, k)].tolist()
+        found = any(ids[i : i + len(code)] == code for i in range(len(ids)))
+        assert found == (k == depth)

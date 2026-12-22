@@ -4,26 +4,31 @@ import json
 import numpy as np
 import pytest
 
-from kv_retention.analysis.report import _bin, calibration, load_steps, make_report, write_table
+from kv_retention.analysis.report import _bin, load_steps, make_report, warnings, write_table
 from kv_retention.measure.estimators import (
     STATES,
+    depth_of_draws,
     estimate,
     state_distribution,
     violates_nesting,
 )
 
 
-def make_step(task, new, text, kv, *, again=None, control=None, contiguous=None, **changes):
+def make_step(
+    task, new, text, kv, *, again=None, control=None, contiguous=None, more=None, **changes
+):
     draws = len(new)
     e = {"new": new, "text": text, "kv": kv, "full": [1] * draws}
     e["full_again"] = again or [1] * draws
     e["random_control"] = control or [0] * draws
     e["text_contiguous"] = contiguous or text
+    e |= more or {}
     conditions = {
         name: {
             "agreement": [bool(x) for x in values],
             "token_agreement": [0.5] * draws,
             "actions": [["call", ["bash", "{}"]]] * draws,
+            "tools": ["bash:ls"] * draws,
         }
         for name, values in e.items()
     }
@@ -104,7 +109,7 @@ def test_report(tmp_path):
     assert report["main"]["estimates"]["raw"]["estimate"] == 0.5
     assert set(report["breakdowns"]["tool"]) == {"bash:a", "bash:b"}
     assert set(report["breakdowns"]["outcome"]) == {"solved", "unknown"}
-    assert not report["usable"]  # the known states are missing
+    assert "the known states were not measured" in report["warnings"]
     json.dumps(report, allow_nan=False)
     write_table(report, tmp_path / "report.csv")
     with (tmp_path / "report.csv").open() as stream:
@@ -113,25 +118,65 @@ def test_report(tmp_path):
     assert len(raw) == 1 and float(raw[0]["estimate"]) == 0.5
 
 
-def test_calibration_verdicts():
+def test_warnings():
     good = estimate([make_step(t, [0, 1], [1, 1], [1, 1]) for t in "abc"], 100)
     designs = {
         name: {"draws": 10, "solved": 9, "states": dict.fromkeys(STATES, 0.0) | {name: 0.95}}
         for name in ("reflex", "written", "raw")
     }
-    checks = calibration(good, {"designs": designs})
-    assert checks == dict.fromkeys(("identity", "random_control", "nesting", "known_states"), True)
+    assert warnings(good, {"designs": designs}) == []
     designs["raw"]["states"] = dict.fromkeys(STATES, 0.0) | {"latent": 1.0}
-    assert calibration(good, {"designs": designs})["known_states"] is False
+    designs["reflex"]["solved"] = 2
+    found = warnings(good, {"designs": designs})
+    assert len(found) == 2 and "known reflex" in found[0] and "known raw" in found[1]
     bad = [make_step(t, [1, 1], [0, 0], [1, 1], again=[0, 1], control=[1, 1]) for t in "abc"]
-    checks = calibration(estimate(bad, 100), None)
-    assert checks == {
-        "identity": False,
-        "random_control": False,
-        "nesting": False,
-        "known_states": None,
-    }
-    assert calibration(estimate(bad[:1], 100), None)["identity"] is None
+    found = warnings(estimate(bad, 100), None)
+    assert [w.split()[-1] for w in found[:3]] == ["(epsilon)", "(eta)", "(delta)"]
+
+
+def test_same_tool_with_other_arguments():
+    step = make_step("a", [0, 0], [0, 1], [0, 1])
+    step["conditions"]["new"]["tools"] = ["bash:ls", "bash:cat"]
+    values = {k: v["estimate"] for k, v in estimate([step])["estimates"].items()}
+    assert (values["reflex"], values["written"], values["raw"]) == (0, 0.5, 0.5)
+    assert (values["tool_reflex"], values["tool_written"], values["tool_raw"]) == (0.5, 0.5, 0)
+
+
+def test_depth_by_hand():
+    # Draws: agrees from the start, from depth 2, by chance at 1 and then from 4, and never.
+    e = np.array([[1, 0, 0, 0], [1, 0, 1, 0], [1, 1, 0, 0], [1, 1, 1, 0], [1] * 4], dtype=bool)
+    first, lasting = depth_of_draws(e)
+    assert first.tolist() == [0, 2, 1, 4] and lasting.tolist() == [0, 2, 3, 4]
+
+    kv, one, two, four = e[:4].astype(int).tolist()
+    more = {"depth_2": two, "depth_1": one, "depth_4": four}  # in any order
+    restored = {"1": 10, "2": 30, "4": 50, "full": 60}
+    step = make_step("a", [0] * 4, [0] * 4, kv, more=more, restored=restored)
+    values = {k: v["estimate"] for k, v in estimate([step])["estimates"].items()}
+    assert [values[f"E_{n}"] for n in ("kv", "depth_1", "depth_2", "depth_4")] == [
+        0.25,
+        0.5,
+        0.5,
+        0.75,
+    ]
+    assert values["phi_first"] == (0 + 30 + 10 + 60) / 4
+    assert values["phi_lasting"] == (0 + 30 + 50 + 60) / 4
+    assert values["depth_first_1"] == 0.25 and values["depth_lasting_1"] == 0
+    assert values["depth_first_kv"] == values["E_kv"]
+
+
+def test_rolling_and_mixed_by_hand():
+    more = {"depth_1": [1, 1, 1, 0], "rolling_1": [0, 0, 0, 0], "rolling_2": [1, 0, 1, 0]}
+    more |= {"near_32": [1, 1, 0, 0]}
+    restored = {"1": 10, "full": 60}
+    step = make_step("a", [0] * 4, [1, 0, 0, 0], [1, 1, 1, 0], more=more, restored=restored)
+    values = {k: v["estimate"] for k, v in estimate([step])["estimates"].items()}
+    assert values["loss_rolling_1"] == 0.75  # against Kv
+    assert values["loss_rolling_2"] == 0.25  # against depth 1
+    assert values["gain_near_32"] == 0.25 and values["recovered_near_32"] == 0.5
+    # Nothing to recover if Kv is not better than Text
+    step = make_step("a", [0], [1], [1], more={"near_32": [1]})
+    assert estimate([step])["estimates"]["recovered_near_32"]["estimate"] is None
 
 
 def test_bins():
