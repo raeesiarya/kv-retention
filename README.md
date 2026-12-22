@@ -88,11 +88,11 @@ uv run ruff check .
 
 The work is tracked in the issues, in this order:
 
-1. Record agent trajectories with the full context (#1)
+1. Record agent trajectories with existing agents and benchmarks (#1)
 2. KV caches under restricted attention and the four conditions (#2)
 3. Coupled generation and agreement on the action (#3)
 4. Calibration checks (#4)
 5. Main measurement: states and estimators (#5)
 6. Depth and location of the dependence (#6)
-7. Consequences for serving systems (#7)
+7. Consequences for serving systems: port the three retention policies to a simulator (#7)
 8. Figures, tables and paper (#8)
