@@ -18,6 +18,7 @@ COMMANDS = {
     "known": ("calibration.known", "run the tasks with a known answer"),
     "measure": ("measure.command", "measure the steps of recorded trajectories"),
     "report": ("analysis.report", "tables of one benchmark and model"),
+    "times": ("times", "how long a run took, and what it cost"),
     "summary": ("analysis.summary", "tables and figures of a whole run"),
 }
 

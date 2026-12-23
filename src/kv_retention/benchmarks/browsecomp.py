@@ -119,4 +119,15 @@ class BrowseComp(Benchmark):
             commands[f"{name}-{worker}"] = [*command, "--output-dir", str(part)]
         server = [*PYTHON, "searcher/mcp_server.py", *SEARCHER, "--port", str(job.search_port)]
         with job.runner.server(f"search-{job.model.label}", server, job.search_port, cwd=SOURCE):
-            job.runner.run_all(commands, cwd=SOURCE)
+            job.runner.run_all(commands, SOURCE, name)
+
+    def finished(self, job: Job) -> int:
+        """Count the answers. Both agents write one file per query.
+
+        Args:
+            job: The benchmark with one model.
+
+        Returns:
+            The number of files.
+        """
+        return len(list(job.agent.glob("**/run_*.json")))

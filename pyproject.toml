@@ -12,6 +12,7 @@ dependencies = [
     "matplotlib>=3.9",
     "numpy>=1.26",
     "pyyaml>=6",
+    "tqdm>=4.66",
     "transformers>=4.55",  # without torch only the tokenizers
 ]
 

@@ -35,6 +35,7 @@ from kv_retention.actions.parse import normalize_answer, normalize_arguments
 from kv_retention.cache.conditions import depth_conditions, four_conditions
 from kv_retention.measure.akv import sample_step
 from kv_retention.models import ConfigError, Model, find_config, load_tokenizer
+from kv_retention.progress import bar
 from kv_retention.serving.akv import Akv
 from kv_retention.trajectories.partition import harness_messages, partition
 from kv_retention.trajectories.store import ModelCall, write_json
@@ -231,6 +232,7 @@ def check_known_answers(
     variants = [(design, design, 1) for design in RIGHT]
     variants += [(f"raw at depth {depth}", "raw", depth) for depth in KNOWN_DEPTHS]
     results = {}
+    shown = bar(total=len(variants) * tasks, desc="known tasks", unit="task", leave=False)
     for name, design, depth in variants:
         right: dict[str, list[bool]] = {}
         for number in range(tasks):
@@ -246,6 +248,7 @@ def check_known_answers(
             for condition, actions in sample(call, conditions, f"{name}/{number}").items():
                 submitted = [_submits(action, task.code) for action in actions]
                 right.setdefault(condition, []).extend(submitted)
+            shown.update()
         expected = dict(RIGHT[design])
         if name != design:
             expected |= {f"depth_{k}": k >= depth for k in KNOWN_DEPTHS}
@@ -254,6 +257,7 @@ def check_known_answers(
             "right": {condition: float(np.mean(x)) for condition, x in right.items()},
             "expected": expected,
         }
+    shown.close()
     return results
 
 

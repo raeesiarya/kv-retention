@@ -19,13 +19,14 @@ import sys
 import time
 from pathlib import Path
 
-from kv_retention import doctor, paths
+from kv_retention import doctor, paths, times
 from kv_retention.analysis.report import WARN_KNOWN, WARN_SOLVED
 from kv_retention.benchmarks import benchmarks
 from kv_retention.benchmarks.base import Benchmark, Job
 from kv_retention.measure.steps import ANALYSES, positive
 from kv_retention.models import ConfigError, ModelConfig, find_config
 from kv_retention.processes import RunError, Runner, own_command
+from kv_retention.progress import read_log
 from kv_retention.serving.serve import CONTEXT_LENGTH, PORTS, VLLM_VERSION
 from kv_retention.trajectories.outcomes import attach
 from kv_retention.trajectories.store import start_results, write_json
@@ -249,7 +250,19 @@ class Experiment:
         proxy += ["--out", out, "--port", self.args.proxy_port]
         proxy += ["--server", f"http://localhost:{self.args.vllm_port}/v1"]
         command, port = own_command("proxy", *proxy), self.args.proxy_port
-        with self.runner.server(f"proxy-{name}", command, port, "/v1/models"):
+
+        def count() -> tuple[int | None, str]:
+            """Count what the agents have done so far.
+
+            Returns:
+                The finished tasks, and a text with the recorded model calls.
+            """
+            return benchmark.finished(job), f"{len(list(out.glob('*/*.json.gz')))} model calls"
+
+        with (
+            self.runner.server(f"proxy-{name}", command, port, "/v1/models"),
+            self.runner.counting(self.args.tasks or None, count),
+        ):
             benchmark.record(job, tasks)
         self.runner.run(f"check-{name}", own_command("check", out))
         self._finish(f"record-{name}")
@@ -314,7 +327,7 @@ def _run_and_show(runner: Runner, name: str, command: list[str]) -> None:
         log.unlink(missing_ok=True)
     runner.run(name, command)
     if not runner.dry:
-        print(f"\n{log.read_text()}")
+        print(f"\n{read_log(log)}")
 
 
 def _version() -> dict:
@@ -393,6 +406,7 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
     where = parser.add_argument_group("the machine").add_argument
     where("--workers", type=int, default=8, help="agents at the same time (default: 8)")
     where("--measure-workers", type=positive, default=4, help="steps at the same time (default: 4)")
+    where("--price", type=float, help="of the machine per hour in dollars, to show the costs")
     where("--context-length", type=int, default=CONTEXT_LENGTH, help="default: %(default)s")
     where("--data-dir", type=Path, default=paths.DATA, help="downloads, default: data/")
     where("--results-dir", type=Path, default=paths.RESULTS, help="default: results/")
@@ -466,6 +480,8 @@ def main(arguments: list[str] | None = None) -> None:
             Experiment(args, model, runner, out).run()
         if "report" in args.steps:
             _run_and_show(runner, "summary", own_command("summary", out))
+        if spent := times.total_times(times.load_times(out)):
+            print(f"\nTime over all starts:\n\n{times.make_table(spent, args.price)}")
     except RunError as error:
         sys.exit(f"\nSTOPPED: {error}\n\nThe same command continues the run.")
 

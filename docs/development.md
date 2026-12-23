@@ -16,6 +16,8 @@ src/kv_retention/
   run.py          the whole experiment
   doctor.py       what a machine is missing
   processes.py    programs and servers with logs
+  progress.py     progress bars
+  times.py        how long a run took, and what it cost
   models/         model files, chat formats
   benchmarks/     one file per benchmark
   trajectories/   recording, and the partition of the context by source
@@ -27,7 +29,7 @@ src/kv_retention/
   analysis/       reports, summary and figures
 tests/            one directory per directory of src/kv_retention, with the shared code on top
 configs/models/   one file per model
-scripts/          the runs of the paper, copying the results
+scripts/          setting up a machine, the runs of the paper, copying the results
 third_party/      external repositories, pinned as git submodules
 ```
 

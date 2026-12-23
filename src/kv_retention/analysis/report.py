@@ -15,6 +15,7 @@ from pathlib import Path
 
 from kv_retention.cache.conditions import ORDER
 from kv_retention.measure.estimators import PARTS, estimate
+from kv_retention.progress import bar
 from kv_retention.trajectories.store import write_json
 
 STEP_BINS = (0, 5, 10, 20, 40, 80)
@@ -169,7 +170,7 @@ def make_report(steps: list[dict], known: dict | None = None, resamples: int = 1
         "breakdowns": {},
     }
     report["warnings"] = warnings(report["main"], known)
-    for name, key in BREAKDOWNS.items():
+    for name, key in bar(BREAKDOWNS.items(), desc="intervals", unit="table", leave=False):
         groups = defaultdict(list)
         for step in main:
             groups[key(step)].append(step)

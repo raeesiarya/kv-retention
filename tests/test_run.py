@@ -233,6 +233,15 @@ def test_the_whole_run_and_a_second_start(world, capsys):
     out = capsys.readouterr().out
     assert "output of report" in out and "output of summary" in out
     assert "1 of 1 evaluated tasks are solved" in out
+    assert "Time over all starts" in out and "record-fake-gpt-oss-20b  done in" in out
+    entries = map(json.loads, (world.out / "logs/times.jsonl").read_text().splitlines())
+    assert [entry["name"] for entry in entries if entry["done"]] == [
+        *("start-akv-gpt-oss-20b", "known-gpt-oss-20b"),
+        *("start-vllm-gpt-oss-20b", "start-proxy-fake-gpt-oss-20b"),
+        *("record-fake-gpt-oss-20b", "check-fake-gpt-oss-20b"),
+        *("start-akv-gpt-oss-20b", "measure-fake-gpt-oss-20b"),
+        *("report-fake-gpt-oss-20b", "summary"),
+    ]
     (command,) = (world.out / "commands").glob("*.json")
     stored = json.loads(command.read_text())
     assert stored["tasks"] == 5 and "openai/gpt-oss-20b" in stored["models"]["gpt-oss-20b"]

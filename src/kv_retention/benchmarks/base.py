@@ -63,6 +63,17 @@ class Benchmark(ABC):
             tasks: The file from `prepare`.
         """
 
+    def finished(self, job: Job) -> int | None:
+        """Count the tasks that the agent has finished, for the progress bar.
+
+        Args:
+            job: The benchmark with one model.
+
+        Returns:
+            The number, or None if it is not known. Then the run shows no bar.
+        """
+        return None
+
     def evaluate(self, job: Job) -> dict[str, dict] | None:
         """Run the official evaluation.
 

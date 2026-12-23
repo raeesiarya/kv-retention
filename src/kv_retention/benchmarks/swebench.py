@@ -51,6 +51,21 @@ class SweBench(Benchmark):
         command += ["-m", f"hosted_vllm/{job.model.name}"]
         job.runner.run(f"record-{self.name}-{job.model.label}", command)
 
+    def finished(self, job: Job) -> int | None:
+        """Count the patches. The agent adds one after every task.
+
+        Args:
+            job: The benchmark with one model.
+
+        Returns:
+            The number of patches, or None while the file is being written.
+        """
+        path = job.agent / "preds.json"
+        try:
+            return len(json.loads(path.read_text(encoding="utf-8"))) if path.exists() else 0
+        except ValueError:
+            return None
+
     def evaluate(self, job: Job) -> dict[str, dict]:
         """Run the official evaluation, in Docker.
 

@@ -148,6 +148,11 @@ class Recorder:
             call.ended = time.time()
             self._add_tokens(call, response)
             call.response = response
+            log.info(
+                "%s call %d: %.1f s, %d tokens in, %d out",
+                *(task_id, index, call.ended - call.started),
+                *(len(call.prompt_ids), len(call.output_ids)),
+            )
             return response
         except RequestError as error:
             call.ended = call.ended or time.time()

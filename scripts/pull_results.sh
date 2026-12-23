@@ -19,6 +19,13 @@ if [[ -n "${PULL_KEY:-}" ]]; then
   ssh+=" -i '$PULL_KEY'"
 fi
 
+# One bar for everything, which the rsync of macOS does not have
+if [[ "$(rsync --help 2>&1 || true)" == *--info* ]]; then
+  progress=(--info=progress2 --no-inc-recursive)
+else
+  progress=(-v)
+fi
+
 mkdir -p results
-rsync -avz --partial -e "$ssh" "$@" "$PULL_HOST:${remote%/}/" results/
+rsync -az "${progress[@]}" --partial -e "$ssh" "$@" "$PULL_HOST:${remote%/}/" results/
 echo "The results are in $PWD/results"

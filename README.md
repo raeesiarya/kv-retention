@@ -25,16 +25,16 @@ The context of an agent grows with every tool response. To save GPU memory, serv
 | SWE-bench Verified | also Docker |
 | BrowseComp-Plus | also Java 21 |
 
-`kv-retention doctor` shows what a machine is missing.
-
 ## Install
 
 ```bash
 git clone --recurse-submodules https://github.com/raeesiarya/kv-retention.git
 cd kv-retention
-uv sync --extra gpu        # without --extra gpu for reports and figures only
-uv run kv-retention doctor
+scripts/setup.sh           # on a GPU machine with Ubuntu: installs everything, also CUDA
+uv sync                    # elsewhere, for reports and figures only
 ```
+
+`uv run --extra gpu kv-retention doctor` shows what a machine is still missing.
 
 ## Run
 

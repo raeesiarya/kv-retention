@@ -1,6 +1,8 @@
+from types import SimpleNamespace
+
 import pytest
 
-from kv_retention.benchmarks.browsecomp import choose_queries, exact_answer
+from kv_retention.benchmarks.browsecomp import BrowseComp, choose_queries, exact_answer
 
 
 @pytest.mark.parametrize(
@@ -41,3 +43,17 @@ def test_queries_of_fewer_tasks_are_part_of_more(tmp_path):
     assert [len(x) for x in chosen.values()] == [5, 50, 100]
     assert chosen[5] == chosen[50][:5] == chosen[None][:5]
     assert chosen[5] != source.read_text().splitlines()[:5]
+
+
+def test_finished(tmp_path):
+    """Count the answers of one agent, and of several with a directory each.
+
+    Args:
+        tmp_path: A directory for this test.
+    """
+    job = SimpleNamespace(agent=tmp_path)
+    assert BrowseComp().finished(job) == 0
+    (tmp_path / "part-0").mkdir()
+    for name in ("run_1.json", "part-0/run_2.json", "part-0/queries.tsv"):
+        (tmp_path / name).touch()
+    assert BrowseComp().finished(job) == 2

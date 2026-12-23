@@ -12,6 +12,8 @@ from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from kv_retention import paths
+from kv_retention.progress import Count, Status, duration, read_log
+from kv_retention.times import add_time
 
 
 def own_command(name: str, *arguments) -> list[str]:
@@ -89,7 +91,7 @@ def _end_of(log: Path, lines: int = 15) -> str:
     Returns:
         The last lines.
     """
-    return "\n".join(log.read_text(errors="replace").splitlines()[-lines:])
+    return "\n".join(read_log(log).splitlines()[-lines:])
 
 
 def _start(command: list[str], log: Path, cwd: Path) -> subprocess.Popen:
@@ -151,6 +153,48 @@ class Runner:
         """
         self.logs, self.dry, self.timeout, self.poll = logs, dry, timeout, poll
         self.servers: dict[str, tuple[subprocess.Popen, Path]] = {}
+        self._total: int | None = None
+        self._count: Count | None = None
+
+    @contextmanager
+    def counting(self, total: int | None, count: Count):
+        """Show the finished tasks while programs run inside of the `with`.
+
+        Args:
+            total: The number of tasks, or None if it is not known.
+            count: Counts the finished tasks.
+
+        Yields:
+            Nothing.
+        """
+        self._total, self._count = total, count
+        try:
+            yield
+        finally:
+            self._total = self._count = None
+
+    @contextmanager
+    def _timed(self, name: str, status: Status):
+        """Store and print how long something takes, and remove its status line.
+
+        Args:
+            name: What is timed.
+            status: The line that is shown meanwhile.
+
+        Yields:
+            Nothing.
+        """
+        started, done = time.time(), False
+        try:
+            yield
+            done = True
+        finally:
+            status.close()
+            ended = time.time()
+            add_time(self.logs, name, started, ended, done)
+            if done:
+                now = time.strftime("%H:%M:%S")
+                print(f"{now} {name}  done in {duration(ended - started)}", flush=True)
 
     def _show(self, command: list[str], log: Path, cwd: Path) -> None:
         """Print what is started: the command in a dry run, and otherwise its log file.
@@ -183,14 +227,17 @@ class Runner:
             command: The command as a list.
             cwd: The directory it runs in. The repository if None.
         """
-        self.run_all({name: command}, cwd)
+        self.run_all({name: command}, cwd, name)
 
-    def run_all(self, commands: dict[str, list[str]], cwd: Path | None = None) -> None:
+    def run_all(
+        self, commands: dict[str, list[str]], cwd: Path | None = None, title: str | None = None
+    ) -> None:
         """Run programs at the same time and wait for all of them.
 
         Args:
             commands: The commands by name. The name is also that of the log file.
             cwd: The directory they run in. The repository if None.
+            title: The name of all of them together. That of the first one if None.
 
         Raises:
             RunError: If a program fails, or if a server stops while they run: the agents would go
@@ -202,18 +249,23 @@ class Runner:
             self._show(command, logs[name], cwd)
         if self.dry:
             return
+        self.logs.mkdir(parents=True, exist_ok=True)
+        title = title or next(iter(commands))
+        status = Status(title, next(iter(logs.values())), self._total, self._count)
         processes: dict[str, subprocess.Popen] = {}
-        try:
-            for name, command in commands.items():
-                processes[name] = _start(command, logs[name], cwd)
-            while any(process.poll() is None for process in processes.values()):
-                self._check_servers()
-                self._check_programs(processes, logs)
-                time.sleep(self.poll)
-        finally:
-            for process in processes.values():
-                _stop(process)
-        self._check_programs(processes, logs)
+        with self._timed(title, status):
+            try:
+                for name, command in commands.items():
+                    processes[name] = _start(command, logs[name], cwd)
+                while any(process.poll() is None for process in processes.values()):
+                    self._check_servers()
+                    self._check_programs(processes, logs)
+                    status.update()
+                    time.sleep(self.poll)
+            finally:
+                for process in processes.values():
+                    _stop(process)
+            self._check_programs(processes, logs)
 
     @staticmethod
     def _check_programs(processes: dict[str, subprocess.Popen], logs: dict[str, Path]) -> None:
@@ -262,15 +314,21 @@ class Runner:
             return
         if _port_is_open(port):
             raise RunError(f"port {port} is in use, so {name} cannot start")
+        self.logs.mkdir(parents=True, exist_ok=True)
+        status = Status(f"start-{name}", log)
         process = _start(command, log, cwd)
         self.servers[name] = process, log
         try:
-            end = time.time() + self.timeout
-            while not (_answers(f"http://localhost:{port}{path}") if path else _port_is_open(port)):
-                self._check_servers()
-                if time.time() > end:
-                    raise RunError(f"{name} did not start in time, see {log}")
-                time.sleep(self.poll)
+            with self._timed(f"start-{name}", status):
+                end = time.time() + self.timeout
+                while not (
+                    _answers(f"http://localhost:{port}{path}") if path else _port_is_open(port)
+                ):
+                    self._check_servers()
+                    if time.time() > end:
+                        raise RunError(f"{name} did not start in time, see {log}")
+                    status.update()
+                    time.sleep(self.poll)
             yield
         finally:
             del self.servers[name]

@@ -6,11 +6,11 @@ distributions of the action.
 A run that was interrupted continues where it stopped.
 """
 
-import logging
 import os
 import platform
 import subprocess
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -29,6 +29,7 @@ from kv_retention.measure.steps import (
     tool_labels,
 )
 from kv_retention.models import Model
+from kv_retention.progress import bar
 from kv_retention.serving.akv import (
     NEVER,
     SOURCE,
@@ -48,8 +49,6 @@ from kv_retention.trajectories.store import (
     write_json,
 )
 
-log = logging.getLogger(__name__)
-
 
 def sample_step(
     server: Akv,
@@ -60,6 +59,7 @@ def sample_step(
     draws: int,
     answers: Answers,
     max_tokens: int,
+    progress: Callable[[], None] = lambda: None,
 ) -> dict[str, tuple[list[Action], list[Output]]]:
     """Draw outputs for one step under every condition.
 
@@ -74,6 +74,7 @@ def sample_step(
         draws: The number of independent outputs per condition.
         answers: Normalizes an answer in plain text, see `Benchmark.answers`.
         max_tokens: The limit of one output.
+        progress: Called after every condition that was computed.
 
     Returns:
         The actions and the outputs of every condition, by its name.
@@ -90,6 +91,7 @@ def sample_step(
             for o in outputs
         ]
         done[condition.key] = actions, outputs
+        progress()
     return {condition.name: done[condition.key] for condition in conditions}
 
 
@@ -164,6 +166,25 @@ def measure_run(
     # Builds the compiler once, before the threads need it.
     compile_program(np.array([0]), np.array([NEVER]))
 
+    def conditions_of(trajectory, index: int) -> list[Condition]:
+        """Build the conditions of one step, which are the same every time.
+
+        Args:
+            trajectory: The recorded task.
+            index: The index of the step.
+
+        Returns:
+            The conditions.
+        """
+        call = trajectory.steps[index]
+        random = control_random(seed, f"{run.name}/{trajectory.task_id}/{call.index}")
+        return step_conditions(call, random, analyses)
+
+    def condition_done() -> None:
+        """Move the progress bar on. The threads take turns."""
+        with shown.get_lock():
+            shown.update()
+
     def measure(trajectory, index: int, path: Path) -> None:
         """Measure one step and write its files.
 
@@ -173,17 +194,17 @@ def measure_run(
             path: The JSON file to write.
         """
         call = trajectory.steps[index]
-        random = control_random(seed, f"{run.name}/{trajectory.task_id}/{call.index}")
         started = time.time()
         sampled = sample_step(
             server,
             tokenizer,
             settings,
             call,
-            step_conditions(call, random, analyses),
+            conditions_of(trajectory, index),
             draws,
             answers,
             output_limit(call, max_tokens, context_limit),
+            condition_done,
         )
         step = describe_step(trajectory, index, tokenizer, settings, answers)
         step["seconds"] = round(time.time() - started, 2)
@@ -199,18 +220,26 @@ def measure_run(
         step["outputs"] = save_outputs(path, {name: x for name, (_, x) in sampled.items()})
         write_json(path, step)  # written last: a step exists once its JSON file does
 
-    with ThreadPoolExecutor(workers) as pool:
-        waiting = []
-        for directory in trajectory_directories(run):
-            trajectory = load_trajectory(directory)
-            for index in chosen_steps(trajectory, steps_per_task, seed):
-                path = out / directory.name / f"{index:04d}.json"
-                if not path.exists():
-                    waiting.append(pool.submit(measure, trajectory, index, path))
+    steps, total = [], 0
+    for directory in bar(trajectory_directories(run), desc="reading", unit="task", leave=False):
+        trajectory = load_trajectory(directory)
+        for index in chosen_steps(trajectory, steps_per_task, seed):
+            path = out / directory.name / f"{index:04d}.json"
+            if not path.exists():
+                steps.append((trajectory, index, path))
+                total += len({condition.key for condition in conditions_of(trajectory, index)})
+
+    # The bar counts conditions, since a single step can take many minutes.
+    with (
+        bar(total=total, desc="measuring", unit="condition") as shown,
+        ThreadPoolExecutor(workers) as pool,
+    ):
+        shown.set_postfix_str(f"0/{len(steps)} steps")
+        waiting = [pool.submit(measure, *step) for step in steps]
         try:
             for number, finished in enumerate(as_completed(waiting)):
                 finished.result()
-                log.info("%d/%d steps", number + 1, len(waiting))
+                shown.set_postfix_str(f"{number + 1}/{len(steps)} steps")
         except BaseException:
             pool.shutdown(cancel_futures=True)
             raise

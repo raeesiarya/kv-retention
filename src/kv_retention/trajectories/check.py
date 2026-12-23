@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from kv_retention.progress import bar
 from kv_retention.trajectories.partition import Source
 from kv_retention.trajectories.store import Trajectory, load_trajectory, trajectory_directories
 
@@ -54,13 +55,18 @@ def main(arguments: list[str] | None = None) -> None:
     run = parser.parse_args(arguments).run
     bad = calls = steps = tokens = old_tool = old_harness = newest_harness = without_outcome = 0
     directories = trajectory_directories(run)
-    for directory in directories:
+    seconds, speeds = [], []
+    for directory in bar(directories, desc="checking", unit="task", leave=False):
         trajectory = load_trajectory(directory)
         found = problems(trajectory)
         bad += bool(found)
         for problem in found:
             print(f"{trajectory.task_id}: {problem}")
         calls += len(trajectory.calls)
+        for call in trajectory.calls:
+            if len(call.output_ids) and call.ended > call.started:
+                seconds.append(call.ended - call.started)
+                speeds.append(len(call.output_ids) / seconds[-1])
         steps += len(trajectory.steps)
         tokens += sum(len(s.source) for s in trajectory.steps)
         for step in trajectory.steps:
@@ -73,6 +79,11 @@ def main(arguments: list[str] | None = None) -> None:
         f"{len(directories)} trajectories, {bad} with problems, {without_outcome} without outcome"
     )
     print(f"{calls} model calls, {steps} of them steps")
+    if seconds:
+        print(
+            f"{np.median(seconds):.1f} s per model call and {np.median(speeds):.0f} output tokens "
+            "per second in each, both medians"
+        )
     if tokens:
         print(f"{old_tool / tokens:.1%} of the context tokens are old tool responses")
         print(f"{old_harness / tokens:.1%} are old error messages of the harness, part of these")

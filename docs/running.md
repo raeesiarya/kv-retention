@@ -21,9 +21,20 @@ results/NAME/
   trajectories/   the recorded model calls
   known-MODEL.json
   agents/ evaluation/   the output of the agents and of the evaluation
-  logs/           the output of every program
+  logs/           the output of every program, and times.jsonl
   commands/       the options, the model files and the commit of every start
 ```
+
+## Progress and costs
+
+The terminal shows one line for what runs now. While the agents work, it is a bar of the finished tasks with the time that is left. Otherwise it is the last line of the log, which often is the bar of the program itself. With `scripts/paper.sh --background`, `tail -f` shows the same.
+
+```bash
+uv run kv-retention times results/pilot --price 1.41             # the time and the costs of every part
+uv run kv-retention times results/pilot --price 1.41 --tasks 25  # also an estimate for 25 tasks
+```
+
+The price is that of the machine per hour. `run` prints the same table at the end, with the costs if it gets `--price`. Time in which the machine runs and `kv-retention` does not is not included.
 
 ## Interruptions
 
