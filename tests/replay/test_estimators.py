@@ -20,7 +20,12 @@ def make_step(task, *, more=None, **drawn):
     }
     step = {"task": task, "step": 3, "tokens": {"P": 10, "S": 20, "O": 60, "N": 10}}
     step |= {"tool": "bash:ls", "answered_tool": None, "outcome": "solved"}
-    step |= {"harness_in_newest": False, "harness_tokens_in_old": 20, "conditions": conditions}
+    step |= {
+        "harness_in_newest": False,
+        "harness_tokens_in_old": 20,
+        "only_in_old": [],
+        "conditions": conditions,
+    }
     return step | (more or {})
 
 

@@ -7,6 +7,7 @@ A run that was interrupted continues where it stopped.
 """
 
 import logging
+import os
 import platform
 import subprocess
 import time
@@ -104,7 +105,8 @@ def measure_run(
         raise ValueError(f"the server runs {server.model()}, the run was recorded with {name}")
     run = run.resolve()
     config = {
-        "run": str(run),
+        # Relative, so that a run can be copied to another machine
+        "run": os.path.relpath(run, out.resolve()),
         "model": name,
         "system": "akv",
         "answers": answers is not None,

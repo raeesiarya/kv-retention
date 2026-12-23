@@ -10,7 +10,7 @@ from kv_retention.actions.parse import MALFORMED, Action  # noqa: E402
 from kv_retention.cache.conditions import four_conditions, latest_tool_responses  # noqa: E402
 from kv_retention.calibration.controls import control_conditions  # noqa: E402
 from kv_retention.calibration.known import RIGHT, as_call, make_task  # noqa: E402
-from kv_retention.measure.steps import chosen_steps, tool_label, tool_labels  # noqa: E402
+from kv_retention.measure.steps import chosen_steps, only_in_old, tool_label, tool_labels  # noqa: E402
 from kv_retention.models import Model  # noqa: E402
 from kv_retention.trajectories.partition import Source  # noqa: E402
 from kv_retention.trajectories.store import ModelCall, save_call  # noqa: E402
@@ -95,6 +95,27 @@ def test_chosen_steps():
     assert ten != chosen_steps(long, 10, 1) and ten != chosen_steps(task("b", 40), 10, 0)
     assert chosen_steps(task("a", 6), 10, 0) == [2, 3, 4, 5]
     assert chosen_steps(task("a", 2), 10, 0) == []
+
+
+@pytest.mark.parametrize("name", [QWEN3, GPT_OSS])
+def test_details_that_only_old_responses_have(tokenizers, name):  # noqa: F811
+    tokenizer = tokenizers[name]
+
+    def found(design, code=None, depth=1):
+        task = make_task(design, np.random.default_rng(0), depth=depth)
+        call = as_call(task, tokenizer, settings_of(name))
+        arguments = json.dumps({"code": code or task.code})
+        return only_in_old(call, Action("call", (("submit", arguments),)), tokenizer), task.code
+
+    for design in ("raw", "latent"):
+        words, code = found(design)
+        assert words == [code]
+    for design in ("reflex", "written"):
+        assert found(design)[0] == []  # the step sees the code
+    assert found("raw", "no-such-code")[0] == []
+    task = make_task("raw", np.random.default_rng(0))
+    call = as_call(task, tokenizer, settings_of(name))
+    assert only_in_old(call, MALFORMED, tokenizer) == []
 
 
 def test_tool_label():

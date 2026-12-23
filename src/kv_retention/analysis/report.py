@@ -40,7 +40,7 @@ DISTRIBUTIONS = [
 
 def load_steps(results: Path) -> list[dict]:
     """All results, with the outcome of the trajectory from the recorded run."""
-    run = Path(json.loads((results / "config.json").read_text())["run"])
+    run = results / json.loads((results / "config.json").read_text())["run"]
     outcomes: dict[str, str] = {}
     steps = []
     for path in sorted(results.glob("*/[0-9]*.json")):
@@ -66,6 +66,7 @@ BREAKDOWNS = {
     "step": lambda s: _bin(s["step"], STEP_BINS),
     "context_length": lambda s: _bin(sum(s["tokens"].values()), LENGTH_BINS),
     "outcome": lambda s: s["outcome"],
+    "detail": lambda s: "only in old" if s["only_in_old"] else "elsewhere",
     "harness_in_newest": lambda s: "yes" if s["harness_in_newest"] else "no",
 }
 

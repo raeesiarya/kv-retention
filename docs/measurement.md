@@ -44,6 +44,7 @@ The server runs the unmodified code of AKV. A request holds the recorded token i
 - Distances are small if the actions hardly ever repeat (`self_full` near 0). Then `tool_*` is the one to read, or `overlap_c`, which divides by how often actions repeat: 1 if the distributions are equal, 0 if they share no action.
 - `nu_distance` is the distance between `Text` and `Kv`: the error of restoring a cache by causal prefill instead of exactly.
 - `distance_depth_k` and `restored_k` give the distance as a function of the restored tokens. `loss_distance_rolling_12` is what the rolling cache loses against `depth_11`, which shows the same tokens without earlier drops.
+- The breakdown `detail` divides the steps by the recorded action. `only in old`: it has a word of at least three characters that an old tool response has, and that is nowhere in what `Text` and `Kv` show (`only_in_old` in the file of the step lists them). There the cache is the only other place the detail could come from. `restore.pdf` compares `nu_distance` between the two groups. The groups do not depend on the measured draws.
 - `pi_old` is the share of the context that old tool responses hold.
 - The main results are over the steps with old tool responses. At the other steps `Text`, `Kv` and `Full` are the same computation. Results over all steps are reported next to them.
 - `--steps-per-task` measures that many random steps with old tool responses in every task. All tasks then count about the same, whereas a long one counts more if all steps are measured.

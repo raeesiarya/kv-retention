@@ -291,6 +291,11 @@ def test_from_a_recording_to_the_summary(fake, tokenizers, tmp_path, capsys):  #
     assert config["answers"] is True and config["analyses"] == ["depth", "rolling"]
     step = json.loads((out / "a" / "0001.json").read_text())
     assert step["conditions"]["full"]["actions"][0][0] == "answer"
-    main(["report", str(out)])
-    main(["summary", str(tmp_path)])
+    # The analysis is usually done on another machine than the measurement.
+    moved = (tmp_path / "moved").resolve()
+    moved.mkdir()
+    for part in ("trajectories", "results"):
+        (tmp_path / part).rename(moved / part)
+    main(["report", str(moved / "results" / "any-name")])
+    main(["summary", str(moved)])
     assert "| browsecomp | Qwen3-x | 2 |" in capsys.readouterr().out

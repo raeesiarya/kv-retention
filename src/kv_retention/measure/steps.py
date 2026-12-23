@@ -100,17 +100,45 @@ def output_limit(call: ModelCall, max_tokens: int, context_limit: int) -> int:
     return limit
 
 
+def _words(text: str) -> set[str]:
+    """Names, numbers and other words of at least three characters. gpt-oss shows tool
+    responses as JSON, in which line breaks and some letters are escaped."""
+    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda found: chr(int(found.group(1), 16)), text)
+    text = re.sub(r"\\+[nrt]", " ", text)
+    return set(re.findall(r"\w{3,}", text.casefold()))
+
+
+def _words_of(call: ModelCall, mask: np.ndarray, tokenizer) -> set[str]:
+    """The words of the tokens in a mask, without joining parts that are not neighbours."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], mask.astype(np.int8), [0]])))
+    parts = (tokenizer.decode(call.prompt_ids[a:b]) for a, b in edges.reshape(-1, 2))
+    return _words(" ".join(parts))
+
+
+def only_in_old(call: ModelCall, action: Action, tokenizer) -> list[str]:
+    """The words of an action that an old tool response has, and that are nowhere in what
+    the step sees under Text and Kv. Without the old responses, the agent can know such a
+    detail only from the cache of its own messages."""
+    old = call.source == Source.OLD_TOOL
+    used = _words(" ".join(part if isinstance(part, str) else part[1] for part in action.content))
+    if not used or not old.any():
+        return []
+    hidden = _words_of(call, old, tokenizer) - _words_of(call, ~old, tokenizer)
+    return sorted(used & hidden)
+
+
 def describe_step(
     trajectory: Trajectory, index: int, tokenizer, settings: Model, answers: Answers
 ) -> dict:
     """What the results are broken down by."""
 
-    def recorded(call: ModelCall) -> str:
+    def recorded(call: ModelCall) -> Action:
         finished = len(call.output_ids) > 0 and int(call.output_ids[-1]) in settings.stop_ids
         text = tokenizer.decode(call.output_ids)
-        return tool_label(parse_action(text, finished, settings.chat_format, answers))
+        return parse_action(text, finished, settings.chat_format, answers)
 
     call = trajectory.steps[index]
+    action = recorded(call)
     counts = [int((call.source == value).sum()) for value in Source]
     newest = call.source == Source.NEW_TOOL
     return {
@@ -121,8 +149,10 @@ def describe_step(
         # |O_t^(k)|, the tokens that depth k restores
         "restored": {k: int(latest_tool_responses(call.source, call.turn, k).sum()) for k in DEPTHS}
         | {"full": counts[Source.OLD_TOOL]},
-        "tool": recorded(call),
-        "answered_tool": recorded(trajectory.steps[index - 1]) if index else None,
+        "tool": tool_label(action),
+        # From the recorded action, which none of the measured draws depends on
+        "only_in_old": only_in_old(call, action, tokenizer),
+        "answered_tool": tool_label(recorded(trajectory.steps[index - 1])) if index else None,
         "harness_in_newest": bool(call.harness[newest].any()),
         "harness_tokens_in_old": int(call.harness[call.source == Source.OLD_TOOL].sum()),
     }
