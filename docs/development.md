@@ -35,7 +35,7 @@ Nothing is copied into `src/`.
 | Code | License | Used for |
 | --- | --- | --- |
 | [AKV](https://github.com/thu-nics/AKV) (submodule) | Apache-2.0 | the official code of Cache Engineering, a patch on SGLang. It serves the measurement |
-| [BrowseComp-Plus](https://github.com/texttron/BrowseComp-Plus) (submodule) | MIT | its agents, retriever and evaluation |
+| [BrowseComp-Plus](https://github.com/texttron/BrowseComp-Plus) (submodule) | MIT | its agents and retriever |
 | [vLLM](https://github.com/vllm-project/vllm) | Apache-2.0 | serves the agents during the recording |
 | [mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) | MIT | the agent for SWE-bench Verified |
 | [SWE-bench](https://github.com/SWE-bench/SWE-bench) | MIT | its evaluation |

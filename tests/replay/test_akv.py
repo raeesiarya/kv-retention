@@ -34,6 +34,7 @@ from kv_retention.serving.akv import (  # noqa: E402
     sampling_params,
     visible_until,
 )
+from kv_retention.trajectories.store import load_outputs, load_trajectory  # noqa: E402
 
 from ..trajectories.conftest import GPT_OSS, QWEN3, settings_of, tokenizers  # noqa: E402, F401
 from .conftest import SOURCE, TURN, N  # noqa: E402
@@ -190,6 +191,18 @@ def test_measurement_of_a_run(fake, tmp_path):
     measure_run(*arguments, draws=4)
     steps = load_steps(tmp_path / "out")
     assert before < len(steps) == 6
+    path = tmp_path / "out" / "a" / "0002.json"
+    step, outputs = json.loads(path.read_text()), load_outputs(path)
+    assert set(outputs) == set(step["conditions"])
+    for name, drawn in outputs.items():
+        assert [len(x) for x in drawn] == step["conditions"][name]["lengths"] == [3] * 4
+        assert [x.tolist()[1:] for x in drawn] == [[i % 2, 0] for i in range(4)]
+    prompt = len(load_trajectory(run / "a").steps[2].prompt_ids)
+    assert outputs["full"][0][0] == prompt > outputs["kv"][0][0]
+    # With one old response, showing 4 or 11 of them is Full. This is generated and stored once.
+    assert step["outputs"]["depth_4"] == step["outputs"]["depth_11"] == "full"
+    with np.load(path.with_suffix(".npz")) as arrays:
+        assert "depth_4" not in arrays
     sent = len(server.requests)
     measure_run(*arguments, draws=4)
     assert len(server.requests) == sent  # finished steps are not measured again

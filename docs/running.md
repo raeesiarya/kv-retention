@@ -9,7 +9,7 @@ For every model, `run` does these steps. `--steps` chooses some of them.
 1. `known`: AKV runs tasks with a known answer. The run stops if `Full` mostly fails them, or if `New` solves tasks that it cannot solve without the code. `--ignore-known` goes on.
 2. `record`: vLLM serves the agents of the benchmarks. The tasks are a random part of each benchmark, always the same one, and more tasks contain the ones of fewer tasks. Data that is missing is downloaded.
 3. `measure`: AKV measures every step. `--steps-per-task 10` measures 10 random steps of every task instead, which is much cheaper.
-4. `evaluate`: the official evaluation of each benchmark tells which tasks were solved. SWE-bench needs Docker. BrowseComp-Plus uses Qwen3-32B as the judge, which needs a GPU of about 80 GB or several smaller ones. Without it, leave the step out: `--steps known record measure report`.
+4. `evaluate`: the official evaluation of SWE-bench tells which tasks were solved. It needs Docker and no GPU. It can also run later, with `--steps evaluate report`. The answers for BrowseComp-Plus are not evaluated, since its judge is a model that needs a large GPU. Their outcome is `unknown` in the report.
 5. `report`: tables for every benchmark and model, and a comparison of all of them.
 
 ## Results
@@ -31,10 +31,20 @@ The same command continues a run. Finished steps are not repeated, and a step th
 
 If a server stops, the whole run stops, and so do all programs that it started. The recording also stops the run if a trajectory has problems. Look at the output of `kv-retention check`. `--steps measure evaluate report` goes on without repeating it.
 
+## The outputs
+
+Every generated output is kept as token ids, in a `.npz` file next to the JSON file of its step, so other analyses need no GPU. `load_outputs(path)` in `kv_retention.trajectories.store` reads them, for the path of the JSON file:
+
+```python
+outputs = load_outputs(Path("data/runs/NAME/results/RUN/TASK/0007.json"))
+print(tokenizer.decode(outputs["kv"][0]))  # the first of the 16 draws under Kv
+```
+
 ## The machine
 
 `kv-retention doctor` shows what is missing. With `--steps` and `--benchmarks` it only checks what these need.
 
 - Several GPUs: `--vllm-options="--tensor-parallel-size 2" --akv-options="--tp-size 2"`
+- A GPU that is not busy during the measurement: a higher `--measure-workers`. It does not change the results, and can differ between two starts of the same run.
 - Another disk: `--data-dir /big/disk`
 - Ports in use: `--vllm-port`, `--akv-port`, `--proxy-port`, `--search-port`

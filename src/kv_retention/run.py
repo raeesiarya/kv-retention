@@ -140,7 +140,6 @@ class Experiment:
             with self._akv():
                 for benchmark in pending:
                     self._measure(benchmark)
-        # After the servers have stopped, since a judge can need the GPU itself.
         for benchmark in self._pending("evaluate"):
             self._evaluate(benchmark)
         if "report" in self.args.steps:
@@ -177,13 +176,14 @@ class Experiment:
             arguments += [f"--{option.replace('_', '-')}", getattr(self.args, option)]
         if self.args.steps_per_task:
             arguments += ["--steps-per-task", self.args.steps_per_task]
+        arguments += ["--workers", self.args.measure_workers]
         arguments += ["--analyses", *self.args.analyses]
         self.runner.run(f"measure-{name}", own_command("measure", *arguments))
         self._finish(f"measure-{name}")
 
     def _evaluate(self, benchmark: Benchmark) -> None:
         outcomes = benchmark.evaluate(self._job(benchmark))
-        if self.runner.dry:
+        if self.runner.dry or outcomes is None:
             return
         missing = attach(self._trajectories(benchmark), outcomes)
         solved = sum(outcome["success"] is True for outcome in outcomes.values())
@@ -249,6 +249,7 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
     how("--ignore-known", action="store_true", help="go on even if the known tasks fail")
     where = parser.add_argument_group("the machine").add_argument
     where("--workers", type=int, default=8, help="agents at the same time (default: 8)")
+    where("--measure-workers", type=positive, default=4, help="steps at the same time (default: 4)")
     where("--context-length", type=int, default=CONTEXT_LENGTH, help="default: %(default)s")
     where("--data-dir", type=Path, default=paths.DATA, help="default: data/ in the repository")
     where("--vllm-version", default=VLLM_VERSION, help="default: %(default)s")

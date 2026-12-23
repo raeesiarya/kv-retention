@@ -242,7 +242,18 @@ def test_a_dry_run(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(signal, "signal", lambda *_: None)
     models = ["--models", "gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507"]
     options = [*models, "--tasks", "50", "--workers", "2", "--data-dir", str(tmp_path)]
-    run.main([*options, "--proxy-port", "1234", "--search-port", "4321", "--dry-run"])
+    run.main(
+        [
+            *options,
+            "--proxy-port",
+            "1234",
+            "--search-port",
+            "4321",
+            "--measure-workers",
+            "12",
+            "--dry-run",
+        ]
+    )
     lines = capsys.readouterr().out.splitlines()
     assert not list(tmp_path.iterdir())
     (gpt,) = (line for line in lines if "oss_client.py" in line)
@@ -255,6 +266,17 @@ def test_a_dry_run(monkeypatch, capsys, tmp_path):
     assert all("api_base=http://localhost:1234/v1" in a for a in agents)
     assert sum(line.startswith("kv-retention serve akv") for line in lines) == 4
     assert sum("swebench.harness.run_evaluation" in line for line in lines) == 2
+    measured = [line for line in lines if line.startswith("kv-retention measure")]
+    assert len(measured) == 4 and all("--workers 12" in line for line in measured)
+    assert not any("evaluate-browsecomp" in line for line in lines)
+
+
+def test_a_benchmark_without_an_evaluation(monkeypatch, tmp_path):
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
+    options = ["--models", "gpt-oss-20b", "--tasks", "5", "--data-dir", str(tmp_path)]
+    options += ["--benchmarks", "browsecomp", "--steps", "evaluate"]
+    run.main(options)
+    assert (tmp_path / "runs/main/done/evaluate-browsecomp-gpt-oss-20b").exists() is False
 
 
 def test_queries_of_fewer_tasks_are_part_of_more(tmp_path):

@@ -46,7 +46,8 @@ class Benchmark(ABC):
         """Run the unmodified agent on the tasks. Called again after an interruption, so it
         should skip the tasks that are done."""
 
-    @abstractmethod
-    def evaluate(self, job: Job) -> dict[str, dict]:
+    def evaluate(self, job: Job) -> dict[str, dict] | None:
         """Run the official evaluation. Returns for every task id `success`, which is None if
-        the evaluation gave no verdict, and `status`."""
+        the evaluation gave no verdict, and `status`. Without this method the tasks are not
+        evaluated, and the report has no results by outcome."""
+        return None

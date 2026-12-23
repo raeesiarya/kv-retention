@@ -1,15 +1,15 @@
-"""BrowseComp-Plus with its own agents and retriever. https://github.com/texttron/BrowseComp-Plus"""
+"""BrowseComp-Plus with its own agents and retriever. https://github.com/texttron/BrowseComp-Plus
 
-import json
+The answers are not evaluated, since the official judge is a model that needs a large GPU.
+"""
+
 import random
 import re
-import shutil
 from pathlib import Path
 
 from kv_retention import paths
 from kv_retention.actions.parse import normalize_answer
 from kv_retention.benchmarks.base import Benchmark, Job
-from kv_retention.doctor import gpu_count
 
 SOURCE = paths.THIRD_PARTY / "BrowseComp-Plus"
 QUERIES = SOURCE / "topics-qrels" / "queries.tsv"
@@ -42,12 +42,11 @@ class BrowseComp(Benchmark):
     name = "browsecomp"
     description = "BrowseComp-Plus: answer hard questions by searching a fixed corpus"
     requirements = ("java", "submodule:BrowseComp-Plus")
-    evaluation_requirements = ("gpu", "submodule:BrowseComp-Plus")
     answers = staticmethod(exact_answer)
 
     def prepare(self, job: Job) -> Path:
         """The queries and the index, from the sources that BrowseComp-Plus names."""
-        if not QUERIES.exists() or not DECRYPTED.exists():
+        if not QUERIES.exists():
             part = QUERIES.with_suffix(".part")  # an interrupted download leaves no queries
             script = str(SOURCE / "scripts_build_index" / "decrypt_dataset.py")
             command = [*PYTHON, script, "--output", str(DECRYPTED), "--generate-tsv", str(part)]
@@ -90,28 +89,3 @@ class BrowseComp(Benchmark):
         server = [*PYTHON, "searcher/mcp_server.py", *SEARCHER, "--port", str(job.search_port)]
         with job.runner.server(f"search-{job.model.label}", server, job.search_port, cwd=SOURCE):
             job.runner.run_all(commands, cwd=SOURCE)
-        # The evaluation reads one directory.
-        for file in job.agent.glob("part-*/run_*.json"):
-            shutil.copy(file, job.agent / f"{file.parent.name}-{file.name}")
-
-    def evaluate(self, job: Job) -> dict[str, dict]:
-        """The judge is the one of BrowseComp-Plus, Qwen3-32B. It uses all GPUs that it can be
-        divided among, which is a power of two."""
-        gpus = 1 if job.runner.dry else max(gpu_count(), 1)
-        command = [*PYTHON, "scripts_evaluation/evaluate_run.py", "--input_dir", str(job.agent)]
-        command += ["--eval_dir", str(job.evaluation), "--ground_truth", str(DECRYPTED)]
-        command += ["--tensor_parallel_size", str(2 ** (gpus.bit_length() - 1))]
-        job.runner.run(f"evaluate-{self.name}-{job.model.label}", command, cwd=SOURCE)
-        return {} if job.runner.dry else read_evaluations(job.evaluation)
-
-
-def read_evaluations(directory: Path) -> dict[str, dict]:
-    """`success` is None if the judge gave no verdict on a completed answer."""
-    outcomes = {}
-    for path in sorted(directory.rglob("*_eval.json")):
-        result = json.loads(path.read_text(encoding="utf-8"))
-        completed = result["is_completed"] and bool(result["response"])
-        success = result["judge_result"].get("correct") if completed else False
-        status = "completed" if completed else "incomplete"
-        outcomes[str(result["query_id"])] = {"success": success, "status": status}
-    return outcomes
