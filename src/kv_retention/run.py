@@ -21,7 +21,7 @@ from kv_retention import doctor, paths
 from kv_retention.analysis.report import WARN_KNOWN, WARN_SOLVED
 from kv_retention.benchmarks import benchmarks
 from kv_retention.benchmarks.base import Benchmark, Job
-from kv_retention.measure.steps import AKV_ANALYSES
+from kv_retention.measure.steps import ANALYSES
 from kv_retention.models import ConfigError, ModelConfig, find_config
 from kv_retention.processes import RunError, Runner, own_command
 from kv_retention.serving.serve import CONTEXT_LENGTH, PORTS, VLLM_VERSION
@@ -221,7 +221,7 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="kv-retention run",
         description="Run the whole experiment, or some of its steps.",
-        epilog="kv-retention list shows the models and benchmarks.",
+        epilog="The models are the files in configs/models.",
     )
     what = parser.add_argument_group("what to run").add_argument
     what("--models", nargs="+", required=True, metavar="MODEL", help="names or .yaml files")
@@ -231,7 +231,7 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
     what("--name", default="main", help="the directory in DATA_DIR/runs (default: main)")
     what("--dry-run", action="store_true", help="print the commands and run nothing")
     how = parser.add_argument_group("the measurement").add_argument
-    how("--analyses", nargs="*", choices=AKV_ANALYSES, default=list(AKV_ANALYSES))
+    how("--analyses", nargs="*", choices=ANALYSES, default=list(ANALYSES))
     how("--draws", type=int, default=16, help="per condition (default: 16)")
     how("--seed", type=int, default=0, help="of the random control and the known tasks")
     how("--max-tokens", type=int, default=10_000, help="of one output (default: 10000)")

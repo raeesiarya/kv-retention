@@ -1,4 +1,4 @@
-"""What a benchmark has to provide (docs/adding-a-benchmark.md)."""
+"""What a benchmark has to provide. A new one is a file in this directory."""
 
 from abc import ABC, abstractmethod
 from collections.abc import Callable

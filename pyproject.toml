@@ -24,7 +24,6 @@ kv-retention = "kv_retention.cli:main"
 gpu = [
     "torch>=2.4",
     "transformers>=5.27",
-    "accelerate>=1.0",
     "apache-tvm-ffi==0.1.11",  # the compiler of AKV
 ]
 

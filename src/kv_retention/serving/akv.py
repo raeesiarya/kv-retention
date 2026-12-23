@@ -30,8 +30,6 @@ def visible_until(condition: Condition, newest: np.ndarray) -> np.ndarray:
     response. A token that the retained history did not attend to either is dropped as soon
     as its message is processed, so that no visible token ever attends to it.
     """
-    if condition.text_tokens is not None:
-        raise ValueError(f"{condition.name}: AKV cannot mix two caches")
     if condition.positions is not None:
         raise ValueError(f"{condition.name}: other positions need a prompt of their own")
     size = len(condition.visible)

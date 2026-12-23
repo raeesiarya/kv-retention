@@ -90,12 +90,9 @@ def parse_tool_calls(text: str, number: int) -> dict:
 def loaded():
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
-    from kv_retention.cache.attention import NAME as ATTENTION
 
     device = "mps" if torch.backends.mps.is_available() else "cpu"
-    model = transformers.AutoModelForCausalLM.from_pretrained(
-        NAME, dtype=torch.float32, attn_implementation=ATTENTION
-    )
+    model = transformers.AutoModelForCausalLM.from_pretrained(NAME, dtype=torch.float32)
     return transformers.AutoTokenizer.from_pretrained(NAME), model.to(device).eval()
 
 
@@ -120,45 +117,11 @@ def check_recording(s: Setup, task_id: str, observation: str):
     # The model called a tool at least once, and the response reached the next context.
     assert len(trajectory.steps) >= 2
     assert observation in s.text(trajectory.steps[1], Source.NEW_TOOL)
-    # A stored step can be replayed: the same tokens, settings and seed give the same output.
+    # A stored step can be repeated: the same tokens, settings and seed give the same output.
     last = trajectory.steps[-1]
     replayed = s.fake.generate(last.prompt_ids.tolist(), last.request)
     assert replayed == last.output_ids.tolist()
     return trajectory
-
-
-def check_replay(s: Setup, call) -> None:
-    """The step can be replayed under the four conditions (Eq. 2 to 5)."""
-    from kv_retention.measure.replay import replay_step
-
-    arguments = {"step": "s", "draws": 2, "settings": SETTINGS, "answers": None}
-    model = s.fake.model
-    result = replay_step(model, s.tokenizer, call, max_tokens=60, **arguments)
-    assert list(result.actions) == ["new", "text", "kv", "full"]
-    assert result.agreement["full"] == [True, True]
-    assert result.token_agreement["full"] == [1.0, 1.0]
-    for name in ("new", "text", "kv"):
-        assert all(0 <= alpha <= 1 for alpha in result.token_agreement[name])
-    # O_t changes the distribution of the step, and more than rounding does.
-    assert max(result.token_agreement["text"]) < 0.999
-    again = replay_step(model, s.tokenizer, call, max_tokens=60, **arguments)
-    assert again.outputs == result.outputs
-
-
-def check_measurement(s: Setup) -> None:
-    """From the recorded run to the report (Eq. 6 to 10)."""
-    from kv_retention.analysis.report import load_steps, make_report
-    from kv_retention.measure.transformers import measure_run
-
-    out = s.out.parent / "results"
-    measure_run(s.out, out, s.fake.model, s.tokenizer, SETTINGS, None, draws=4, max_tokens=60)
-    steps = load_steps(out)
-    assert len(steps) == len(load_trajectory(s.out / "a__b-3").steps)
-    values = make_report(steps, resamples=100)["main"]["estimates"]
-    assert values["epsilon"]["estimate"] == 0
-    assert values["pi_old"]["estimate"] > 0
-    names = ("reflex", "written", "latent", "raw")
-    assert sum(values[name]["estimate"] for name in names) == pytest.approx(1)
 
 
 def test_qwen_agent(local):
@@ -228,5 +191,3 @@ def test_mini_swe_agent(local):
     last = trajectory.steps[-1]
     assert "OBSERVED" in local.text(last, Source.OLD_TOOL)
     assert "OBSERVED" not in local.tokenizer.decode(last.prompt_ids[last.harness])
-    check_replay(local, last)
-    check_measurement(local)

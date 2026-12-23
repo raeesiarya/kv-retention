@@ -3,11 +3,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from kv_retention.cache import restricted  # noqa: E402
-from kv_retention.cache.conditions import Condition, four_conditions  # noqa: E402
-from kv_retention.cache.restricted import State, condition_states  # noqa: E402
+from kv_retention.cache.conditions import ORDER, Condition, four_conditions  # noqa: E402
 
+from . import reference as r  # noqa: E402
 from .conftest import SOURCE, N, O, P, S, tiny_model  # noqa: E402
+from .reference import condition_states  # noqa: E402
 
 NEWEST = SOURCE == N
 
@@ -20,7 +20,7 @@ def test_attention_matches_the_eager_implementation(kind, prompt_ids):
     torch.testing.assert_close(ours, eager)
 
 
-def reference(model, prompt_ids, visible, computed_with):
+def by_definition(model, prompt_ids, visible, computed_with):
     """The definition, with one explicit mask over all tokens of the prompt: history
     tokens attend to U, the newest tokens to V, and all within the window of the layer.
     History tokens outside of U are processed too, but nobody attends to them.
@@ -48,10 +48,10 @@ def reference(model, prompt_ids, visible, computed_with):
 
 @pytest.mark.parametrize("chunk", [1024, 4])
 def test_conditions_match_their_definition(model, prompt_ids, monkeypatch, chunk):
-    monkeypatch.setattr(restricted, "CHUNK", chunk)
+    monkeypatch.setattr(r, "CHUNK", chunk)
     seen = {}
     for condition, state in condition_states(model, prompt_ids, NEWEST, four_conditions(SOURCE)):
-        cache, logits = reference(model, prompt_ids, condition.visible, condition.computed_with)
+        cache, logits = by_definition(model, prompt_ids, condition.visible, condition.computed_with)
         kept = np.flatnonzero(condition.visible)
         assert state.positions.tolist() == kept.tolist()
         for layer, expected in zip(state.cache.layers, cache.layers, strict=True):
@@ -83,16 +83,6 @@ def test_conditions_agree_without_old_tool_responses(model):
     assert torch.equal(logits["kv"], logits["full"])
 
 
-def test_append_after_truncate(model, prompt_ids):
-    state = State(model)
-    state.append(prompt_ids[:20], np.arange(20))
-    first = state.append(prompt_ids[20:], np.arange(20, len(prompt_ids)), all_logits=True)
-    state.truncate(20)
-    for i in range(20, len(prompt_ids)):
-        state.append(prompt_ids[i : i + 1], [i])
-        torch.testing.assert_close(state.logits, first[i - 20])
-
-
 def test_impossible_conditions_are_rejected(model, prompt_ids):
     everything = np.ones(len(SOURCE), dtype=bool)
     history = ~NEWEST
@@ -104,15 +94,9 @@ def test_impossible_conditions_are_rejected(model, prompt_ids):
 
 def test_four_conditions():
     new, text, kv, full = four_conditions(np.array([P, S, O, N]))
-    assert [c.name for c in (new, text, kv, full)] == list(restricted_order())
+    assert [c.name for c in (new, text, kv, full)] == list(ORDER)
     assert new.visible.tolist() == [True, False, False, True]
     assert text.visible.tolist() == kv.visible.tolist() == [True, True, False, True]
     assert text.computed_with.tolist() == [True, True, False, False]
     assert kv.computed_with.tolist() == full.computed_with.tolist() == [True, True, True, False]
     assert full.visible.all()
-
-
-def restricted_order():
-    from kv_retention.cache.conditions import ORDER
-
-    return ORDER

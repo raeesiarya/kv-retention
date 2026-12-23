@@ -5,15 +5,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from kv_retention.actions.parse import MALFORMED, Action, normalize_answer  # noqa: E402
-from kv_retention.analysis.report import load_steps, make_report  # noqa: E402
+from kv_retention.actions.parse import MALFORMED, Action  # noqa: E402
 from kv_retention.cache.conditions import four_conditions, latest_tool_responses  # noqa: E402
-from kv_retention.cache.restricted import condition_states  # noqa: E402
 from kv_retention.calibration.controls import control_conditions  # noqa: E402
 from kv_retention.calibration.known import RIGHT, as_call, make_task  # noqa: E402
-from kv_retention.measure import transformers as runner  # noqa: E402
 from kv_retention.measure.steps import tool_label, tool_labels  # noqa: E402
-from kv_retention.measure.transformers import measure_run  # noqa: E402
 from kv_retention.models import Model  # noqa: E402
 from kv_retention.trajectories.partition import Source  # noqa: E402
 from kv_retention.trajectories.store import ModelCall, save_call  # noqa: E402
@@ -27,6 +23,7 @@ from ..trajectories.conftest import (  # noqa: E402, F401
 )
 from ..trajectories.conftest import QWEN as QWEN_NAME  # noqa: E402
 from .conftest import SOURCE, VOCABULARY, N, O, P, S  # noqa: E402
+from .reference import condition_states  # noqa: E402
 
 SETTINGS = Model(QWEN_FORMAT, stop_ids=(0, 1))
 
@@ -62,7 +59,7 @@ class Tokenizer:
         return " ".join(f"w{i}" for i in ids)
 
 
-def record(run, model):
+def record(run):
     """Two trajectories with three steps, from random tokens."""
     random = np.random.default_rng(1)
     for task in ("a", "b"):
@@ -80,64 +77,6 @@ def record(run, model):
             old = np.full(6, O) if index else np.empty(0)
             source = np.concatenate([source, old, np.full(3, S)])
     return run
-
-
-def results(out):
-    files = {p.relative_to(out): json.loads(p.read_text()) for p in out.glob("*/*.json")}
-    for step in files.values():
-        del step["seconds"]
-    return files
-
-
-def test_an_interrupted_or_divided_run_gives_the_same_results(model, tmp_path, monkeypatch):
-    run = record(tmp_path / "run", model)
-    arguments = (model, Tokenizer(), SETTINGS, normalize_answer)
-    measure_run(run, tmp_path / "whole", *arguments, draws=3)
-    whole = results(tmp_path / "whole")
-    assert len(whole) == 6
-
-    for shard in ((0, 2), (1, 2)):
-        measure_run(run, tmp_path / "divided", *arguments, draws=3, shard=shard)
-    assert results(tmp_path / "divided") == whole
-
-    replay, calls = runner.replay_step, []
-
-    def interrupted(*args, **kwargs):
-        calls.append(kwargs["step"])
-        if len(calls) == 3:
-            raise KeyboardInterrupt
-        return replay(*args, **kwargs)
-
-    monkeypatch.setattr(runner, "replay_step", interrupted)
-    with pytest.raises(KeyboardInterrupt):
-        measure_run(run, tmp_path / "again", *arguments, draws=3)
-    assert len(results(tmp_path / "again")) == 2
-    measure_run(run, tmp_path / "again", *arguments, draws=3)
-    assert len(calls) == 3 + 4  # finished steps are not computed again
-    assert results(tmp_path / "again") == whole
-
-    with pytest.raises(ValueError, match="draws"):
-        measure_run(run, tmp_path / "again", *arguments, draws=4)
-
-    report = make_report(load_steps(tmp_path / "whole"), resamples=100)
-    assert report["all_steps"]["steps"] == 6
-    values = report["main"]["estimates"]
-    assert values["epsilon"]["estimate"] == 0
-    shares = [values[name]["estimate"] for name in ("reflex", "written", "latent", "raw")]
-    assert sum(shares) == pytest.approx(1)
-    for kind in ("first", "lasting"):
-        shares = [v["estimate"] for k, v in values.items() if k.startswith(f"depth_{kind}_")]
-        assert len(shares) == 9 and sum(shares) == pytest.approx(1)
-    assert values["phi_first"]["estimate"] <= values["phi_lasting"]["estimate"]
-    assert {"loss_rolling_12", "gain_near_32", "gain_upper_50"} <= set(values)
-    assert ("gain_full_layers" in values) == (model.config.sliding_window is not None)
-    # At these steps there are no more than two old responses.
-    assert values["E_depth_2"]["estimate"] == 1
-
-    measure_run(run, tmp_path / "states", *arguments, draws=3, analyses=())
-    for path, step in results(tmp_path / "states").items():
-        assert len(step["conditions"]) == 7
-        assert step["conditions"].items() <= whole[path]["conditions"].items()
 
 
 def test_tool_label():

@@ -1,5 +1,4 @@
-"""What is measured at a step, and how it is described. The same for AKV and transformers, and
-needs numpy only."""
+"""What is measured at a step, and how it is described. Needs numpy only."""
 
 import hashlib
 import json
@@ -16,7 +15,6 @@ from kv_retention.cache.conditions import (
     depth_conditions,
     four_conditions,
     latest_tool_responses,
-    mixed_conditions,
     rolling_conditions,
 )
 from kv_retention.calibration.controls import control_conditions
@@ -24,8 +22,7 @@ from kv_retention.models import Model
 from kv_retention.trajectories.partition import Source
 from kv_retention.trajectories.store import ModelCall, Trajectory
 
-ANALYSES = ("depth", "rolling", "mixed")
-AKV_ANALYSES = ("depth", "rolling")  # AKV cannot mix two caches
+ANALYSES = ("depth", "rolling")
 
 # How a benchmark normalizes an answer in plain text, see Benchmark.answers
 Answers = Callable[[str], str] | None
@@ -57,9 +54,9 @@ def _call_label(name: str, arguments: str) -> str:
         return name
 
 
-def step_conditions(call: ModelCall, random, layer_types: list[str], analyses) -> list[Condition]:
-    """Everything that is measured at one step. Depth and location are about old tool
-    responses, so a step without any has the four conditions and their controls only."""
+def step_conditions(call: ModelCall, random, analyses) -> list[Condition]:
+    """Everything that is measured at one step. Depth and the rolling cache are about old
+    tool responses, so a step without any has the four conditions and their controls only."""
     source, turn = call.source, call.turn
     conditions = four_conditions(source) + control_conditions(source, random)
     if (source == Source.OLD_TOOL).any():
@@ -67,8 +64,6 @@ def step_conditions(call: ModelCall, random, layer_types: list[str], analyses) -
             conditions += depth_conditions(source, turn)
         if "rolling" in analyses:
             conditions += rolling_conditions(source, turn)
-        if "mixed" in analyses:
-            conditions += mixed_conditions(source, layer_types)
     return conditions
 
 

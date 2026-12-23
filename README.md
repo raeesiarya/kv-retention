@@ -27,20 +27,17 @@ uv run kv-retention doctor # shows what this machine is missing
 ## Run
 
 ```bash
-uv run kv-retention list                                                     # models and benchmarks
 uv run kv-retention run --models gpt-oss-20b --tasks 5 --name pilot --dry-run  # only prints the commands
 uv run kv-retention run --models gpt-oss-20b --tasks 5 --name pilot
 ```
 
 This starts the servers, runs the agents, measures every step, evaluates the tasks and writes the reports. The same command continues an interrupted run. The results are in `data/runs/pilot`, and `summary/summary.md` is the place to start.
 
-`scripts/paper.sh --tasks N` runs the models and benchmarks of the paper.
+`scripts/paper.sh --tasks N` runs the models and benchmarks of the paper. A model is a file in `configs/models`, and a benchmark is a file in `src/kv_retention/benchmarks`.
 
 ## More
 
 - [Running an experiment](docs/running.md): the steps, the results, several GPUs
-- [Adding a model](docs/adding-a-model.md): one file
-- [Adding a benchmark](docs/adding-a-benchmark.md): one class
 - [The measurement](docs/measurement.md): the conditions, the quantities and their conventions
 - [Recording trajectories](docs/recording.md), also with an agent of your own
 - [Development](docs/development.md): tests, layout, external code

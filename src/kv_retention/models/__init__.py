@@ -1,4 +1,4 @@
-"""The models. One file in configs/models adds one (docs/adding-a-model.md).
+"""The models. One file in configs/models adds one.
 
 The file holds only what cannot be looked up: the name, the chat format and the options of
 the servers. The token ids, the tokens that end an output and the sampling settings are read
@@ -102,7 +102,7 @@ def find_config(model: str) -> ModelConfig:
             return config
     raise ConfigError(
         f"unknown model: {model}. There are {', '.join(configs)}. "
-        "docs/adding-a-model.md shows how to add one."
+        "A new one is a file in configs/models."
     )
 
 

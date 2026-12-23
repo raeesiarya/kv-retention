@@ -46,6 +46,8 @@ TASKS = {"1": "Who wrote it?", "12": "Who wrote it? And when?", "a__b-3": "Fix t
 
 
 def settings_of(name: str) -> Model:
+    if name == QWEN:  # the small models of the local tests have its format
+        return load_settings(QWEN, "hermes")
     config = find_config(name)
     return load_settings(config.name, config.format)
 

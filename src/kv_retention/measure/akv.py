@@ -1,8 +1,7 @@
-"""Measure all steps of a recorded run in AKV. This is the main measurement.
+"""Measure all steps of a recorded run in AKV.
 
 Every condition gets independent draws from an unmodified server, and the results are
-distributions of the action. The states of single draws need shared noise and exist only in
-the replay with transformers (kv_retention.measure.transformers), which checks this measurement.
+distributions of the action.
 
 A run that was interrupted continues where it stopped.
 """
@@ -19,7 +18,7 @@ import numpy as np
 from kv_retention.actions.parse import Action, parse_action
 from kv_retention.cache.conditions import Condition
 from kv_retention.measure.steps import (
-    AKV_ANALYSES,
+    ANALYSES,
     Answers,
     control_random,
     describe_step,
@@ -92,7 +91,7 @@ def measure_run(
     seed: int = 0,
     max_tokens: int = 10_000,
     context_limit: int = 131_072,
-    analyses: tuple[str, ...] = AKV_ANALYSES,
+    analyses: tuple[str, ...] = ANALYSES,
     workers: int = 4,
 ) -> None:
     """`workers` steps are measured at the same time. The server batches their requests."""
@@ -126,7 +125,7 @@ def measure_run(
             tokenizer,
             settings,
             call,
-            step_conditions(call, random, [], analyses),
+            step_conditions(call, random, analyses),
             draws,
             answers,
             output_limit(call, max_tokens, context_limit),

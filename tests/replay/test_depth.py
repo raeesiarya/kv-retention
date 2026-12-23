@@ -5,23 +5,20 @@ torch = pytest.importorskip("torch")
 
 from kv_retention.cache import conditions as c  # noqa: E402
 from kv_retention.cache.conditions import (  # noqa: E402
-    Condition,
     depth_conditions,
     four_conditions,
-    mixed_conditions,
     rolling_conditions,
 )
-from kv_retention.cache.restricted import condition_states  # noqa: E402
 
-from .conftest import SOURCE, TURN, N, O, P, S  # noqa: E402
+from .conftest import SOURCE, TURN, N, O  # noqa: E402
+from .reference import condition_states  # noqa: E402
 
 NEWEST = SOURCE == N
 INDEX = np.arange(len(SOURCE))
 
 
-def forward(model, prompt_ids, allowed, entries=None):
-    """One pass over the whole prompt with an explicit mask. `entries` maps layers to
-    token masks and the caches that replace what these tokens show to the newest tokens."""
+def forward(model, prompt_ids, allowed):
+    """One pass over the whole prompt with an explicit mask."""
     from transformers import DynamicCache
 
     window = model.config.sliding_window or len(INDEX)
@@ -90,56 +87,6 @@ def test_depth_shows_the_latest_responses(monkeypatch):
     assert five.visible.all()
 
 
-def test_mixed_caches_take_the_named_entries(model, prompt_ids, monkeypatch):
-    monkeypatch.setattr(c, "DISTANCES", (2,))
-    monkeypatch.setattr(c, "LAYER_CUTS", (25,))
-    types = getattr(model.config, "layer_types", None) or ["full_attention"] * 4
-    text, kv = (
-        [(x.keys, x.values) for x in state.cache.layers]
-        for _, state in list(states(model, prompt_ids, four_conditions(SOURCE)[1:3]))
-    )
-    kept = np.flatnonzero(SOURCE != O)
-    history = kept[SOURCE[kept] != N]
-    # The third own message has 4 tokens after a response, and the second one has 2.
-    near = np.isin(history, [15, 16, 26, 27])
-    own = SOURCE[history] == S
-    windowed = [t == "sliding_attention" for t in types]
-    expected = {
-        "near_2": lambda layer: near | ~own,
-        "far_2": lambda layer: ~near,
-        "upper_25": lambda layer: ~own | (layer >= 1),
-        "lower_25": lambda layer: ~own | (layer < 1),
-        "full_layers": lambda layer: ~own | (not windowed[layer]),
-        "window_layers": lambda layer: ~own | windowed[layer],
-    }
-    logits = {}
-    for condition, state in states(model, prompt_ids, mixed_conditions(SOURCE, types)):
-        for i, layer in enumerate(state.cache.layers):
-            from_kv = torch.from_numpy(np.asarray(expected[condition.name](i)))[:, None]
-            for ours, a, b in zip((layer.keys, layer.values), kv[i], text[i], strict=True):
-                n = len(history)
-                torch.testing.assert_close(
-                    ours[..., :n, :], torch.where(from_kv, a[..., :n, :], b[..., :n, :])
-                )
-        logits[condition.name] = state.logits
-    assert set(logits) == set(expected if any(windowed) else list(expected)[:4])
-    values = list(logits.values())
-    for i, a in enumerate(values):
-        assert all(not torch.allclose(a, b, atol=1e-6) for b in values[i + 1 :])
-
-
-def test_mixed_caches_between_text_and_kv(model, prompt_ids):
-    text, kv = (s.logits for _, s in states(model, prompt_ids, four_conditions(SOURCE)[1:3]))
-    history, visible, own = SOURCE != N, SOURCE != O, SOURCE == S
-    for layers, expected in [(range(4), text), ((), kv)]:
-        condition = Condition("x", visible, history, text_tokens=own, text_layers=tuple(layers))
-        _, state = next(states(model, prompt_ids, [condition]))
-        torch.testing.assert_close(state.logits, expected)
-
-
-def test_conditions_that_change_nothing_are_not_computed_twice():
-    kv = four_conditions(SOURCE)[2]
-    by_name = {x.name: x for x in mixed_conditions(SOURCE, ["full_attention"] * 4)}
-    assert by_name["near_512"].key == kv.key
-    assert by_name["far_512"].key != kv.key
-    assert P not in SOURCE[by_name["far_512"].text_tokens]
+def test_the_loss_of_the_rolling_cache_has_its_comparison():
+    """The policy shows as many old responses as one of the depths."""
+    assert {k - 1 for k in c.ROLLING} <= set(c.DEPTHS)

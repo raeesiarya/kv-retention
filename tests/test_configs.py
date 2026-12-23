@@ -97,7 +97,7 @@ def test_mistakes_in_a_file(tmp_path, text, message):
     (tmp_path / "m.yaml").write_text(text)
     with pytest.raises(ConfigError, match=message):
         read_config(tmp_path / "m.yaml")
-    with pytest.raises(ConfigError, match="docs/adding-a-model.md"):
+    with pytest.raises(ConfigError, match="configs/models"):
         find_config("unknown")
 
 

@@ -255,7 +255,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="kv-retention proxy", description="Record the model calls of an agent."
     )
-    parser.add_argument("--model", required=True, help="see kv-retention list, or a .yaml file")
+    parser.add_argument("--model", required=True, help="a name in configs/models, or a .yaml file")
     parser.add_argument("--benchmark", required=True, choices=benchmarks())
     parser.add_argument("--tasks", required=True, type=Path, help=".tsv or .jsonl")
     parser.add_argument("--out", required=True, type=Path, help="directory of the trajectories")

@@ -18,10 +18,8 @@ from kv_retention.cache import conditions as c  # noqa: E402
 from kv_retention.cache.conditions import (  # noqa: E402
     depth_conditions,
     four_conditions,
-    mixed_conditions,
     rolling_conditions,
 )
-from kv_retention.cache.restricted import condition_states  # noqa: E402
 from kv_retention.calibration.known import check_known_answers  # noqa: E402
 from kv_retention.measure.akv import measure_run, sample_step  # noqa: E402
 from kv_retention.models import NEUTRAL_SAMPLING  # noqa: E402
@@ -39,7 +37,8 @@ from kv_retention.serving.akv import (  # noqa: E402
 
 from ..trajectories.conftest import GPT_OSS, QWEN3, settings_of, tokenizers  # noqa: E402, F401
 from .conftest import SOURCE, TURN, N  # noqa: E402
-from .test_depth_location import forward  # noqa: E402
+from .reference import condition_states  # noqa: E402
+from .test_depth import forward  # noqa: E402
 from .test_run import SETTINGS, Tokenizer, controls, record  # noqa: E402
 
 if not akv.SOURCE.is_dir():
@@ -57,7 +56,7 @@ def decoded(request):
 
 def test_programs_give_the_caches_of_the_conditions(model, prompt_ids, monkeypatch):
     """A token attends to those before it that AKV has not dropped yet. The model under this
-    mask gives the same next token as the caches of this repository."""
+    mask gives the same next token as the caches of the reference."""
     monkeypatch.setattr(c, "ROLLING", (1, 2, 3))
     conditions = four_conditions(SOURCE) + depth_conditions(SOURCE, TURN)[:2]
     conditions += rolling_conditions(SOURCE, TURN) + [controls()[1]]
@@ -97,9 +96,6 @@ def test_ordinary_requests(prompt_ids):
     assert make_request(prompt_ids, NEWEST, again) == {"input_ids": prompt_ids.tolist()}
     text = make_request(prompt_ids, NEWEST, contiguous)
     assert text == {"input_ids": prompt_ids[four_conditions(SOURCE)[1].visible].tolist()}
-    with pytest.raises(ValueError, match="mix"):
-        mixed = {m.name: m for m in mixed_conditions(SOURCE, ["full_attention"] * 4)}
-        make_request(prompt_ids, NEWEST, mixed["upper_50"])
 
 
 def test_sampling_params():
@@ -183,7 +179,7 @@ def test_outputs(fake):
 
 
 def test_measurement_of_a_run(fake, tmp_path):
-    run = record(tmp_path / "run", None)
+    run = record(tmp_path / "run")
     # Two actions in turn, which depend on whether everything is visible.
     server = fake("m", lambda ids, i: finished([len(ids), i % 2, 0], 0))
     arguments = (run, tmp_path / "out", server.client, Tokenizer(), "m", SETTINGS, normalize_answer)
@@ -205,17 +201,12 @@ def test_measurement_of_a_run(fake, tmp_path):
     report = make_report(steps, resamples=100)
     values = {k: v["estimate"] for k, v in report["main"]["estimates"].items()}
     # The stand-in shows the same number of tokens under Text and Kv, and another in Full.
-    assert values["distance_full_again"] == values["part_cache"] == values[
-        "part_text"
-    ] - 0 == 0 or (values["distance_full_again"] == values["part_cache"] == 0)
+    assert values["distance_full_again"] == values["part_cache"] == values["nu_distance"] == 0
     assert values["distance_kv"] > 0.3
     parts = [values[name] for name in ("part_text", "part_cache", "part_responses")]
     assert sum(parts) == pytest.approx(values["distance_new"])
     assert values["distance_depth_2"] == 0  # there are no more than two old responses
-    # All responses of these trajectories have the turn of the newest one, so a rolling cache
-    # of one response shows them all.
-    assert values["loss_distance_rolling_1"] == pytest.approx(-values["distance_kv"])
-    assert not {"raw", "E_kv", "nu", "gamma", "epsilon"} & set(values)
+    assert values["loss_distance_rolling_12"] == 0
 
 
 @pytest.mark.parametrize("name", [QWEN3, GPT_OSS])
@@ -261,7 +252,7 @@ def test_from_a_recording_to_the_summary(fake, tokenizers, tmp_path, capsys):  #
     from kv_retention.cli import main
     from kv_retention.trajectories.recording import Recording, write_recording
 
-    run = record(tmp_path / "trajectories" / "any-name", None)
+    run = record(tmp_path / "trajectories" / "any-name")
     write_recording(run, Recording("browsecomp", "Qwen3-x", QWEN3, "hermes-thinking"))
     stop = settings_of(QWEN3).stop_ids[0]
     text = "Hm.\n</think>\n\nExact Answer: {}"
@@ -276,8 +267,6 @@ def test_from_a_recording_to_the_summary(fake, tokenizers, tmp_path, capsys):  #
     assert config["answers"] is True and config["analyses"] == ["depth", "rolling"]
     step = json.loads((out / "a" / "0001.json").read_text())
     assert step["conditions"]["full"]["actions"][0][0] == "answer"
-    with pytest.raises(SystemExit):
-        main(["measure", str(run), str(out), "--analyses", "mixed"])
     main(["report", str(out)])
     main(["summary", str(tmp_path)])
     assert "| browsecomp | Qwen3-x | 2 |" in capsys.readouterr().out

@@ -9,13 +9,11 @@ from kv_retention import __version__
 COMMANDS = {
     "run": ("run", "the whole experiment, or some of its steps"),
     "doctor": ("doctor", "check what this machine is missing"),
-    "list": ("listing", "the models, benchmarks and chat formats"),
     "serve": ("serving.serve", "start a model in vLLM or AKV"),
     "proxy": ("trajectories.proxy", "record the model calls of an agent"),
     "check": ("trajectories.check", "check recorded trajectories"),
     "known": ("calibration.known", "run the tasks with a known answer"),
     "measure": ("measure.command", "measure the steps of recorded trajectories"),
-    "replay": ("measure.replay", "replay one step and print the actions"),
     "report": ("analysis.report", "tables of one benchmark and model"),
     "summary": ("analysis.summary", "tables and figures of a whole run"),
 }
@@ -50,6 +48,6 @@ def main(arguments: list[str] | None = None) -> None:
     try:
         importlib.import_module(f"kv_retention.{COMMANDS[name][0]}").main(rest)
     except ModuleNotFoundError as error:
-        if error.name not in ("torch", "accelerate", "tvm_ffi"):
+        if error.name not in ("torch", "tvm_ffi"):
             raise
         sys.exit(f"{error.name} is not installed. Run: uv sync --extra gpu")

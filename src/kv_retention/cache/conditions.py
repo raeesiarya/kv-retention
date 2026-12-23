@@ -1,4 +1,4 @@
-"""The conditions under which a step is replayed (Eq. 2)."""
+"""The conditions under which a step is measured."""
 
 from dataclasses import dataclass
 
@@ -16,13 +16,10 @@ class Condition:
     must be in U, since only tokens of U have a cache.
 
     `positions` replaces the original positions of the tokens. `rerun` asks for the same
-    computation in other batches, for the identity check.
+    computation in another way, for the identity check.
 
     `dropped_at` describes a cache whose tokens were dropped while the trajectory
     proceeded: token j is visible to the tokens before index dropped_at[j] only.
-
-    `text_tokens` describes a mixed cache: the entries of these tokens, in the layers
-    `text_layers`, come from the forward pass of Text instead.
     """
 
     name: str
@@ -31,8 +28,6 @@ class Condition:
     positions: np.ndarray | None = None
     rerun: bool = False
     dropped_at: np.ndarray | None = None
-    text_tokens: np.ndarray | None = None
-    text_layers: tuple[int, ...] = ()
 
     def token_positions(self) -> np.ndarray:
         return np.arange(len(self.visible)) if self.positions is None else self.positions
@@ -47,8 +42,7 @@ class Condition:
     @property
     def key(self) -> tuple:
         """Conditions with the same key are the same computation."""
-        text = None if self.text_tokens is None else self.text_tokens.tobytes()
-        return *self.cache_key, self.visible.tobytes(), text, self.text_layers
+        return *self.cache_key, self.visible.tobytes()
 
 
 ORDER = ("new", "text", "kv", "full")
@@ -67,10 +61,9 @@ def four_conditions(source: np.ndarray) -> list[Condition]:
 
 # Numbers of visible old tool responses. The policy of Cache Engineering shows 11 of them.
 DEPTHS = (1, 2, 4, 8, 11, 16, 32)
-# Tool responses that a rolling cache keeps, with the newest one, as in Cache Engineering.
-ROLLING = (1, 2, 5, 12)
-DISTANCES = (32, 128, 512)  # tokens
-LAYER_CUTS = (25, 50, 75)  # percent of the layers
+# Tool responses that a rolling cache keeps, with the newest one: the policy of Cache
+# Engineering. Its loss is measured against depth 11, which shows the same tokens.
+ROLLING = (12,)
 
 
 def latest_tool_responses(source: np.ndarray, turn: np.ndarray, k: int) -> np.ndarray:
@@ -111,40 +104,4 @@ def rolling_conditions(source: np.ndarray, turn: np.ndarray) -> list[Condition]:
         # Without a drop inside the history this is the cache of Full.
         during = dropped_at if (dropped_at < newest).any() else None
         conditions.append(Condition(f"rolling_{k}", visible, history, dropped_at=during))
-    return conditions
-
-
-def mixed_conditions(source: np.ndarray, layer_types: list[str]) -> list[Condition]:
-    """Kv with some entries of S_t taken from Text.
-
-    The name says which entries keep the cache of Kv: those of tokens near to or far from
-    the preceding tool response, or those of the upper or lower layers. "upper_25" are the
-    layers above the lowest 25 %.
-    """
-    visible, history = source != Source.OLD_TOOL, source != Source.NEW_TOOL
-    index = np.arange(len(source))
-    preceding = np.maximum.accumulate(np.where(source == Source.OLD_TOOL, index, -1))
-    # The messages before the first tool response have the same cache in both.
-    own = (source == Source.OWN) & (preceding >= 0)
-    count = len(layer_types)
-    every = tuple(range(count))
-
-    def mixed(name: str, tokens: np.ndarray, layers) -> Condition:
-        if not tokens.any():
-            return Condition(name, visible, history)
-        return Condition(name, visible, history, text_tokens=tokens, text_layers=tuple(layers))
-
-    conditions = []
-    for distance in DISTANCES:
-        near = index - preceding <= distance
-        conditions.append(mixed(f"near_{distance}", own & ~near, every))
-        conditions.append(mixed(f"far_{distance}", own & near, every))
-    for cut in LAYER_CUTS:
-        first = round(count * cut / 100)
-        conditions.append(mixed(f"upper_{cut}", own, every[:first]))
-        conditions.append(mixed(f"lower_{cut}", own, every[first:]))
-    windowed = [i for i in every if layer_types[i] == "sliding_attention"]
-    if windowed:
-        conditions.append(mixed("full_layers", own, windowed))
-        conditions.append(mixed("window_layers", own, [i for i in every if i not in windowed]))
     return conditions

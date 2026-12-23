@@ -1,4 +1,4 @@
-"""The partition of a context by source (Eq. 1).
+"""The partition of a context by source.
 
 The partition is read from the token ids the server returned, at the special tokens that
 open a message. The chat template is never rendered again here, so the partition cannot
