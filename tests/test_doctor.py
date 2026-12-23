@@ -20,3 +20,22 @@ def test_doctor(monkeypatch, capsys):
     assert doctor.requirements(["report"], []) == ["uv"]
     assert doctor.java_version('openjdk version "21.0.2" 2024-01-16') == 21
     assert doctor.java_version('java version "1.8.0_351"') == 8
+
+
+@pytest.mark.parametrize(("release", "missing"), [("13.0", False), ("12.8", True), (None, True)])
+def test_cuda_toolkit(monkeypatch, tmp_path, release, missing):
+    """Accept a toolkit of CUDA 13 only.
+
+    Args:
+        monkeypatch: Replaces attributes for this test.
+        tmp_path: A directory for this test.
+        release: The version that nvcc prints, or None without nvcc.
+        missing: Whether the check reports a problem.
+    """
+    monkeypatch.setenv("CUDA_HOME", str(tmp_path))
+    if release:
+        (tmp_path / "bin").mkdir()
+        nvcc = tmp_path / "bin" / "nvcc"
+        nvcc.write_text(f"#!/bin/sh\necho 'Cuda compilation tools, release {release}, V1'\n")
+        nvcc.chmod(0o755)
+    assert bool(doctor.CHECKS["cuda"]().problem) is missing

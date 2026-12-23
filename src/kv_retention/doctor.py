@@ -8,12 +8,14 @@ Without options it checks for all steps and benchmarks.
 
 import argparse
 import importlib.util
+import os
 import re
 import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 from kv_retention import paths
 
@@ -135,6 +137,26 @@ def _compiler() -> Check:
     return Check("C++20 compiler", "none was found, install for example g++ 11 or later")
 
 
+def _cuda() -> Check:
+    """Check that there is a CUDA toolkit, with which AKV compiles its kernels when it starts.
+
+    AKV looks for it in the same places. The CUDA files of the Python packages are not enough,
+    since they have no libraries to link with.
+
+    Returns:
+        The result of the check.
+    """
+    found = shutil.which("nvcc")
+    home = os.environ.get("CUDA_HOME") or os.environ.get("CUDA_PATH")
+    home = Path(home or (Path(found).parents[1] if found else "/usr/local/cuda"))
+    works, text = _output(str(home / "bin" / "nvcc"), "--version")
+    version = re.search(r"release (\d+)", text) if works else None
+    problem = None
+    if not version or int(version.group(1)) != 13:
+        problem = f"CUDA 13 is needed in {home}, for example the package cuda-toolkit-13-0"
+    return Check("CUDA toolkit", problem, str(home))
+
+
 def _packages() -> Check:
     """Check that the Python packages of the extra `gpu` are installed.
 
@@ -169,9 +191,10 @@ CHECKS: dict[str, Callable[[], Check]] = {
     "java": _java,
     "rust": lambda: _program("cargo", "Rust is not installed, see https://rustup.rs"),
     "c++": _compiler,
+    "cuda": _cuda,
     "packages": _packages,
 }
-AKV = ("gpu", "git", "rust", "c++", "packages", "submodule:AKV")
+AKV = ("gpu", "git", "rust", "c++", "cuda", "packages", "submodule:AKV")
 
 
 def requirements(steps: Iterable[str], benchmarks: Iterable) -> list[str]:
