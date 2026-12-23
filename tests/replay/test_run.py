@@ -5,23 +5,30 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from kv_retention.actions.parse import MALFORMED, Action  # noqa: E402
+from kv_retention.actions.parse import MALFORMED, Action, normalize_answer  # noqa: E402
 from kv_retention.analysis.report import load_steps, make_report  # noqa: E402
 from kv_retention.cache.conditions import four_conditions, latest_tool_responses  # noqa: E402
 from kv_retention.cache.restricted import condition_states  # noqa: E402
 from kv_retention.calibration.controls import control_conditions  # noqa: E402
 from kv_retention.calibration.known import RIGHT, as_call, make_task  # noqa: E402
-from kv_retention.measure import run as runner  # noqa: E402
-from kv_retention.measure.run import measure_run, tool_label, tool_labels  # noqa: E402
-from kv_retention.trajectories.models import HARMONY, MODELS, QWEN, QWEN3_THINKING, Model  # noqa: E402
+from kv_retention.measure import transformers as runner  # noqa: E402
+from kv_retention.measure.steps import tool_label, tool_labels  # noqa: E402
+from kv_retention.measure.transformers import measure_run  # noqa: E402
+from kv_retention.models import Model  # noqa: E402
 from kv_retention.trajectories.partition import Source  # noqa: E402
 from kv_retention.trajectories.store import ModelCall, save_call  # noqa: E402
 
-from ..trajectories.conftest import GPT_OSS, QWEN3, tokenizers  # noqa: E402, F401
+from ..trajectories.conftest import (  # noqa: E402, F401
+    GPT_OSS,
+    QWEN3,
+    QWEN_FORMAT,
+    settings_of,
+    tokenizers,
+)
 from ..trajectories.conftest import QWEN as QWEN_NAME  # noqa: E402
 from .conftest import SOURCE, VOCABULARY, N, O, P, S  # noqa: E402
 
-SETTINGS = Model(QWEN, stop_ids=(0, 1))
+SETTINGS = Model(QWEN_FORMAT, stop_ids=(0, 1))
 
 
 def controls(source=SOURCE, seed=0):
@@ -84,7 +91,7 @@ def results(out):
 
 def test_an_interrupted_or_divided_run_gives_the_same_results(model, tmp_path, monkeypatch):
     run = record(tmp_path / "run", model)
-    arguments = (model, Tokenizer(), SETTINGS)
+    arguments = (model, Tokenizer(), SETTINGS, normalize_answer)
     measure_run(run, tmp_path / "whole", *arguments, draws=3)
     whole = results(tmp_path / "whole")
     assert len(whole) == 6
@@ -147,16 +154,13 @@ def test_tool_label():
     assert tool_label(two) == "bash:ls" and tool_labels(two) == "bash:ls + bash:cat"
 
 
-@pytest.mark.parametrize(
-    ("name", "chat_format"), [(QWEN_NAME, QWEN), (QWEN3, QWEN3_THINKING), (GPT_OSS, HARMONY)]
-)
-def test_known_tasks_have_the_code_where_the_design_says(tokenizers, name, chat_format):  # noqa: F811
+@pytest.mark.parametrize("name", [QWEN_NAME, QWEN3, GPT_OSS])
+def test_known_tasks_have_the_code_where_the_design_says(tokenizers, name):  # noqa: F811
     tokenizer = tokenizers[name]
-    assert MODELS[name].chat_format == chat_format
     expected = {"reflex": {N}, "written": {S, O}, "raw": {O}, "latent": {O}}
     for design in RIGHT:
         task = make_task(design, np.random.default_rng(0))
-        call = as_call(task, tokenizer, MODELS[name])
+        call = as_call(task, tokenizer, settings_of(name))
         texts = {s: tokenizer.decode(call.prompt_ids[call.source == s]) for s in Source}
         assert {s for s in Source if task.code in texts[s]} == expected[design]
         assert "Call the tool submit with the code of" in texts[N]
@@ -166,7 +170,7 @@ def test_known_tasks_have_the_code_where_the_design_says(tokenizers, name, chat_
 @pytest.mark.parametrize("depth", [1, 2, 4])
 def test_known_depth_is_the_place_of_the_table(tokenizers, depth):  # noqa: F811
     task = make_task("raw", np.random.default_rng(0), depth=depth)
-    call = as_call(task, tokenizers[QWEN_NAME], MODELS[QWEN_NAME])
+    call = as_call(task, tokenizers[QWEN_NAME], settings_of(QWEN_NAME))
     code = tokenizers[QWEN_NAME].encode(task.code, add_special_tokens=False)
     for k in range(1, depth + 1):
         ids = call.prompt_ids[latest_tool_responses(call.source, call.turn, k)].tolist()

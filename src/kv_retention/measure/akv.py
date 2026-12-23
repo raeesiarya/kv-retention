@@ -1,16 +1,12 @@
 """Measure all steps of a recorded run in AKV. This is the main measurement.
 
-    scripts/serve_akv.sh openai/gpt-oss-20b
-    uv run --extra gpu python -m kv_retention.measure.akv data/trajectories/RUN data/results/RUN
-
 Every condition gets independent draws from an unmodified server, and the results are
 distributions of the action. The states of single draws need shared noise and exist only in
-the replay with transformers (kv_retention.measure.run), which checks this measurement.
+the replay with transformers (kv_retention.measure.transformers), which checks this measurement.
 
 A run that was interrupted continues where it stopped.
 """
 
-import argparse
 import logging
 import platform
 import subprocess
@@ -22,14 +18,16 @@ import numpy as np
 
 from kv_retention.actions.parse import Action, parse_action
 from kv_retention.cache.conditions import Condition
-from kv_retention.measure.run import (
+from kv_retention.measure.steps import (
+    AKV_ANALYSES,
+    Answers,
     control_random,
     describe_step,
     output_limit,
-    start_results,
     step_conditions,
     tool_labels,
 )
+from kv_retention.models import Model
 from kv_retention.serving.akv import (
     NEVER,
     SOURCE,
@@ -38,18 +36,16 @@ from kv_retention.serving.akv import (
     make_request,
     sampling_params,
 )
-from kv_retention.trajectories.models import MODELS, Model
 from kv_retention.trajectories.partition import Source
 from kv_retention.trajectories.store import (
     ModelCall,
     load_trajectory,
+    start_results,
     trajectory_directories,
     write_json,
 )
 
 log = logging.getLogger(__name__)
-
-ANALYSES = ("depth", "rolling")  # AKV cannot mix two caches
 
 
 def sample_step(
@@ -59,7 +55,7 @@ def sample_step(
     call: ModelCall,
     conditions: list[Condition],
     draws: int,
-    answers: bool,
+    answers: Answers,
     max_tokens: int,
 ) -> dict[str, tuple[list[Action], list[int]]]:
     """The actions and the lengths of `draws` outputs per condition. Conditions that are the
@@ -72,7 +68,7 @@ def sample_step(
             continue
         outputs = server.generate(make_request(call.prompt_ids, newest, condition), params)
         actions = [
-            parse_action(tokenizer.decode(o.ids), o.finished, answers, settings.thinks)
+            parse_action(tokenizer.decode(o.ids), o.finished, settings.chat_format, answers)
             for o in outputs
         ]
         done[condition.key] = actions, [len(o.ids) for o in outputs]
@@ -91,11 +87,12 @@ def measure_run(
     tokenizer,
     name: str,
     settings: Model,
+    answers: Answers,
     draws: int = 16,
     seed: int = 0,
     max_tokens: int = 10_000,
     context_limit: int = 131_072,
-    analyses: tuple[str, ...] = ANALYSES,
+    analyses: tuple[str, ...] = AKV_ANALYSES,
     workers: int = 4,
 ) -> None:
     """`workers` steps are measured at the same time. The server batches their requests."""
@@ -104,12 +101,11 @@ def measure_run(
     if server.model() != name:
         raise ValueError(f"the server runs {server.model()}, the run was recorded with {name}")
     run = run.resolve()
-    answers = not run.name.startswith("swebench")
     config = {
         "run": str(run),
         "model": name,
         "system": "akv",
-        "answers": answers,
+        "answers": answers is not None,
         "draws": draws,
         "seed": seed,  # of the random control. The server draws its own noise.
         "max_tokens": max_tokens,
@@ -163,38 +159,3 @@ def measure_run(
         except BaseException:
             pool.shutdown(cancel_futures=True)
             raise
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Measure all steps of a run in AKV.")
-    parser.add_argument("run", type=Path)
-    parser.add_argument("out", type=Path)
-    parser.add_argument("--server", default="http://localhost:30000")
-    parser.add_argument("--draws", type=int, default=16)
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--max-tokens", type=int, default=10_000)
-    parser.add_argument("--workers", type=int, default=4, help="steps at the same time")
-    parser.add_argument("--analyses", nargs="*", choices=ANALYSES, default=ANALYSES)
-    args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    from transformers import AutoTokenizer
-
-    directories = trajectory_directories(args.run)
-    name = load_trajectory(directories[0]).steps[0].request["model"]
-    measure_run(
-        args.run,
-        args.out,
-        Akv(args.server),
-        AutoTokenizer.from_pretrained(name),
-        name,
-        MODELS[name],
-        draws=args.draws,
-        seed=args.seed,
-        max_tokens=args.max_tokens,
-        analyses=tuple(args.analyses),
-        workers=args.workers,
-    )
-
-
-if __name__ == "__main__":
-    main()

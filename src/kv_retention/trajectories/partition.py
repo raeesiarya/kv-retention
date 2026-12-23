@@ -9,7 +9,7 @@ from enum import IntEnum
 
 import numpy as np
 
-from kv_retention.trajectories.models import ChatFormat
+from kv_retention.models.formats import ChatFormat
 
 
 class Source(IntEnum):

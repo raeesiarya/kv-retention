@@ -19,4 +19,6 @@ jobs:
       # AKV and its compiler, for the tests of the requests to it
       - run: git submodule update --init third_party/AKV
       - run: uv pip install apache-tvm-ffi==0.1.11
+      # Also reads the files of every model in configs/models from Hugging Face
       - run: uv run --no-sync pytest
+      - run: uv run --no-sync kv-retention run --models gpt-oss-20b --tasks 5 --dry-run

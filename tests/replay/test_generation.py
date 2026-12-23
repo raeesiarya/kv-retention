@@ -3,6 +3,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from kv_retention.actions.parse import normalize_answer  # noqa: E402
 from kv_retention.cache.conditions import Condition, four_conditions  # noqa: E402
 from kv_retention.cache.restricted import condition_states  # noqa: E402
 from kv_retention.generation.coupled import (  # noqa: E402
@@ -12,9 +13,13 @@ from kv_retention.generation.coupled import (  # noqa: E402
 )
 from kv_retention.generation.sampler import Sampler, Sampling, SharedNoise, splitmix64  # noqa: E402
 from kv_retention.measure.replay import replay_step  # noqa: E402
+from kv_retention.models import Model  # noqa: E402
 from kv_retention.trajectories.store import ModelCall  # noqa: E402
 
+from ..trajectories.conftest import QWEN_FORMAT  # noqa: E402
 from .conftest import SOURCE, VOCABULARY, N  # noqa: E402
+
+SETTINGS = Model(QWEN_FORMAT, stop_ids=(0,))
 
 SAMPLING = Sampling(temperature=0.7, top_p=0.9, top_k=20, repetition_penalty=1.1)
 
@@ -172,7 +177,8 @@ def make_call(prompt_ids, source=SOURCE):
 
 
 def test_replay_of_a_step(model, prompt_ids):
-    arguments = {"step": "s", "draws": 3, "stop_ids": (0,), "answers": True, "max_tokens": 12}
+    arguments = {"step": "s", "draws": 3, "settings": SETTINGS, "max_tokens": 12}
+    arguments["answers"] = normalize_answer
     # A second Full, and a condition that differs from Full in nothing but its name
     conditions = four_conditions(SOURCE)
     conditions.append(Condition("same", conditions[3].visible, conditions[3].computed_with))
@@ -189,7 +195,7 @@ def test_replay_of_a_step(model, prompt_ids):
 def test_replay_needs_a_partition(model, prompt_ids):
     with pytest.raises(ValueError, match="partition"):
         call = make_call(prompt_ids, source=np.empty(0))
-        replay_step(model, Tokenizer(), call, "s", 1, (0,), True, 5)
+        replay_step(model, Tokenizer(), call, "s", 1, SETTINGS, None, 5)
 
 
 def test_penalties_do_not_see_removed_tokens(model, prompt_ids):

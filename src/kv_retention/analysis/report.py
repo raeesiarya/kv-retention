@@ -1,7 +1,7 @@
 """Tables of the results, with the calibration next to them. The main results are distances
 between distributions of the action.
 
-    uv run python -m kv_retention.analysis.report data/results/RUN --known data/results/known.json
+    kv-retention report data/runs/NAME/results/RUN --known data/runs/NAME/known-MODEL.json
 
 Writes report.json and report.csv to the directory of the results. Needs numpy only.
 """
@@ -175,11 +175,13 @@ def write_table(report: dict, path: Path) -> None:
                 writer.writerow([name, group, *size, quantity, value["estimate"], *interval])
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Report the results.")
+def main(arguments: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="kv-retention report", description="Report the results of one benchmark and model."
+    )
     parser.add_argument("results", type=Path)
-    parser.add_argument("--known", type=Path, help="output of kv_retention.calibration.known")
-    args = parser.parse_args()
+    parser.add_argument("--known", type=Path, help="output of kv-retention known")
+    args = parser.parse_args(arguments)
     known = json.loads(args.known.read_text()) if args.known else None
     if known and known["model"] != json.loads((args.results / "config.json").read_text())["model"]:
         parser.error("the known states were measured with another model")
@@ -233,7 +235,3 @@ def main() -> None:
         print(f"\nknown {design}, right answers: {shares}")
     for warning in report["warnings"]:
         print(f"\nWARNING: {warning}")
-
-
-if __name__ == "__main__":
-    main()

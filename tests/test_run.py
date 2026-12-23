@@ -1,0 +1,295 @@
+"""run.py with small programs in the place of the servers, the agents and the measurement."""
+
+import json
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+import pytest
+
+from kv_retention import paths, processes, run
+from kv_retention.benchmarks.base import Benchmark
+from kv_retention.benchmarks.browsecomp import choose_queries
+from kv_retention.trajectories.store import ModelCall, save_call
+
+SERVER = """
+import http.server, pathlib, sys, time
+with open("{events}", "a") as stream:
+    stream.write("start {name}\\n")
+if "--broken" in sys.argv:
+    sys.exit("out of memory")
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        ready = time.time() > started + 0.3
+        self.send_response(200 if ready else 503)
+        self.end_headers()
+    def log_message(self, *args):
+        pass
+started = time.time()
+server = http.server.ThreadingHTTPServer(("127.0.0.1", {port}), Handler)
+server.timeout = 0.05
+while not ("--dies" in sys.argv and pathlib.Path("{recording}").exists()):
+    server.handle_request()
+sys.exit("the server died")
+"""
+AGENT = """
+import pathlib, sys, time, urllib.request
+urllib.request.urlopen("http://127.0.0.1:{port}/v1/models")
+with open(r"{events}", "a") as stream:
+    stream.write("agent " + " ".join(sys.argv[1:]) + "\\n")
+pathlib.Path(r"{recording}").touch()
+time.sleep({seconds})
+"""
+MODULE = """
+import json, pathlib, sys
+name, *arguments = sys.argv[1:]
+with open(r"{events}", "a") as stream:
+    stream.write(name + "\\n")
+if name == "known":
+    right = dict(new={new}, text=0, kv=0, full=1)
+    expected = dict(new=False, text=False, kv=False, full=True)
+    known = dict(answers=dict(raw=dict(right=right, expected=expected)))
+    pathlib.Path(arguments[1]).write_text(json.dumps(known))
+if name == "{failing}":
+    sys.exit("something is wrong")
+print("output of", name)
+"""
+
+
+def free_port() -> int:
+    with socket.socket() as connection:
+        connection.bind(("127.0.0.1", 0))
+        return connection.getsockname()[1]
+
+
+class FakeBenchmark(Benchmark):
+    name = "fake"
+    description = "one small program as the agent"
+
+    def prepare(self, job):
+        return job.shared / "tasks.tsv"
+
+    def record(self, job, tasks):
+        command = [sys.executable, str(paths.ROOT / "agent.py"), str(job.tasks), job.model.name]
+        job.runner.run(f"record-{self.name}-{job.model.label}", command)
+
+    def evaluate(self, job):
+        return {"t": {"success": True, "status": "resolved"}}
+
+
+@pytest.fixture
+def world(tmp_path, monkeypatch):
+    """A repository in which every program only writes down that it ran."""
+    events = tmp_path / "events"
+    ports = {name: free_port() for name in ("vllm", "akv", "proxy")}
+    values = {"events": events, "recording": tmp_path / "recording"}
+
+    def write(new=0, failing="", seconds=0):
+        for name, port in ports.items():
+            text = SERVER.format(name=name, port=port, **values)
+            (tmp_path / f"{name}.py").write_text(text)
+        agent = AGENT.format(port=ports["proxy"], seconds=seconds, **values)
+        (tmp_path / "agent.py").write_text(agent)
+        (tmp_path / "module.py").write_text(MODULE.format(events=events, new=new, failing=failing))
+
+    def own_command(name, *arguments):
+        if name in ("serve", "proxy"):
+            file = f"{arguments[0] if name == 'serve' else name}.py"
+        else:
+            file, arguments = "module.py", (name, *arguments)
+        return [sys.executable, str(tmp_path / file), *map(str, arguments)]
+
+    class QuickRunner(processes.Runner):
+        def __init__(self, logs, dry=False):
+            super().__init__(logs, dry, timeout=20, poll=0.05)
+
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    monkeypatch.setattr(run, "Runner", QuickRunner)
+    monkeypatch.setattr(run, "own_command", own_command)
+    monkeypatch.setattr(run, "benchmarks", lambda: {"fake": FakeBenchmark()})
+    monkeypatch.setattr(run.doctor, "examine", lambda *_: [])
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
+    write()
+
+    class World:
+        def __init__(self):
+            self.write, self.ports = write, ports
+            self.out = tmp_path / "data/runs/pilot"
+
+        def start(self, *arguments):
+            """The events of this start only."""
+            events.write_text("")
+            options = [*SMALL, "--data-dir", str(tmp_path / "data")]
+            options += [f"--{name}-port={port}" for name, port in ports.items()]
+            # What the proxy would record. The outcomes are attached to it.
+            call = ModelCall(0, 0.0, 1.0, {}, {}, {})
+            save_call(self.out / "trajectories/fake-gpt-oss-20b/t", call)
+            try:
+                run.main([*options, *arguments])
+            finally:
+                assert not any(map(processes._port_is_open, ports.values())), "a server still runs"
+            return events.read_text().splitlines()
+
+        def events(self):
+            return events.read_text().splitlines()
+
+    return World()
+
+
+SMALL = ["--models", "gpt-oss-20b", "--tasks", "5", "--name", "pilot"]
+RECORDED = ["start vllm", "start proxy", "agent 5 openai/gpt-oss-20b", "check"]
+
+
+def test_the_whole_run_and_a_second_start(world, capsys):
+    assert world.start() == [
+        *("start akv", "known"),
+        *RECORDED,
+        *("start akv", "measure"),
+        *("report", "summary"),
+    ]
+    out = capsys.readouterr().out
+    assert "output of report" in out and "output of summary" in out
+    assert "1 of 1 evaluated tasks are solved" in out
+    (command,) = (world.out / "commands").glob("*.json")
+    stored = json.loads(command.read_text())
+    assert stored["tasks"] == 5 and "openai/gpt-oss-20b" in stored["models"]["gpt-oss-20b"]
+    outcome = world.out / "trajectories/fake-gpt-oss-20b/t/outcome.json"
+    assert json.loads(outcome.read_text())["success"] is True
+    # Nothing is measured twice, only the reports are written again.
+    assert world.start() == ["report", "summary"]
+    with pytest.raises(SystemExit, match="other settings: draws. Choose another --name"):
+        world.start("--draws", "4")
+
+
+def test_a_failed_step_is_repeated(world):
+    world.write(failing="measure")
+    with pytest.raises(SystemExit, match="measure-fake-gpt-oss-20b failed(.|\n)*is wrong"):
+        world.start()
+    world.write()
+    assert world.start() == ["start akv", "measure", "report", "summary"]
+
+
+def test_known_tasks_stop_the_run(world):
+    world.write(new=1)
+    with pytest.raises(SystemExit, match="raw: New is right in 100.0%"):
+        world.start()
+    assert world.events() == ["start akv", "known"]
+    assert world.start("--ignore-known")[-1] == "summary"
+
+
+def test_a_server_that_does_not_start(world):
+    with pytest.raises(SystemExit, match="akv-gpt-oss-20b stopped(.|\n)*out of memory"):
+        world.start("--akv-options=--broken")
+
+
+def test_a_server_that_stops_during_the_recording(world):
+    """Otherwise the agents would fail at every task that is left."""
+    world.write(seconds=60)
+    started = time.time()
+    with pytest.raises(SystemExit, match="vllm-gpt-oss-20b stopped(.|\n)*the server died"):
+        world.start("--vllm-options=--dies")
+    assert time.time() - started < 30
+    assert not list(world.out.glob("done/record*"))
+
+
+def test_a_port_in_use(world):
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        with pytest.raises(SystemExit, match="is in use"):
+            world.start(f"--akv-port={other.getsockname()[1]}")
+
+
+def test_missing_programs_stop_the_run(world, monkeypatch):
+    missing = [run.doctor.Check("Docker", "not installed")]
+    monkeypatch.setattr(run.doctor, "examine", lambda *_: missing)
+    with pytest.raises(SystemExit, match="Docker: not installed"):
+        world.start()
+    assert world.events() == []
+
+
+def test_programs_at_the_same_time(tmp_path):
+    runner = processes.Runner(tmp_path, poll=0.05)
+    sleep = [sys.executable, "-c", "import time; time.sleep(1)"]
+    started = time.time()
+    runner.run_all({f"p{i}": sleep for i in range(4)})
+    assert time.time() - started < 3
+    slow = [sys.executable, "-c", "import time; time.sleep(60)"]
+    with pytest.raises(processes.RunError, match="bad failed(.|\n)*wrong"):
+        runner.run_all({"slow": slow, "bad": [sys.executable, "-c", "raise SystemExit('wrong')"]})
+    assert time.time() - started < 30
+
+
+def test_stop_reaches_the_children(tmp_path):
+    """The servers start processes of their own, which hold the memory of the GPU."""
+    child = tmp_path / "child"
+    command = ["bash", "-c", f"sleep 100 & echo $! > {child}; wait"]
+    process = processes._start(command, tmp_path / "log", tmp_path)
+    while not (child.exists() and child.read_text().strip()):
+        time.sleep(0.01)
+    processes._stop(process)
+    time.sleep(0.2)
+    state = subprocess.run(
+        ["ps", "-o", "stat=", "-p", child.read_text().strip()], capture_output=True, text=True
+    ).stdout.strip()
+    assert state == "" or state.startswith("Z")
+
+
+def test_a_dry_run(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
+    models = ["--models", "gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507"]
+    options = [*models, "--tasks", "50", "--workers", "2", "--data-dir", str(tmp_path)]
+    run.main([*options, "--proxy-port", "1234", "--search-port", "4321", "--dry-run"])
+    lines = capsys.readouterr().out.splitlines()
+    assert not list(tmp_path.iterdir())
+    (gpt,) = (line for line in lines if "oss_client.py" in line)
+    assert "--searcher-type bm25" in gpt and "http://localhost:1234/v1" in gpt
+    qwen = [line for line in lines if "qwen_client.py" in line]
+    assert len(qwen) == 2 and all("--mcp-url http://127.0.0.1:4321/mcp" in q for q in qwen)
+    assert sum("mcp_server.py" in line for line in lines) == 1
+    agents = [line for line in lines if "mini-extra swebench" in line]
+    assert len(agents) == 2 and all("--shuffle --slice 0:50" in a for a in agents)
+    assert all("api_base=http://localhost:1234/v1" in a for a in agents)
+    assert sum(line.startswith("kv-retention serve akv") for line in lines) == 4
+    assert sum("swebench.harness.run_evaluation" in line for line in lines) == 2
+
+
+def test_queries_of_fewer_tasks_are_part_of_more(tmp_path):
+    source = tmp_path / "queries.tsv"
+    source.write_text("".join(f"{i}\tquestion {i}\n" for i in range(100)))
+    chosen = {}
+    for tasks in (5, 50, None):
+        choose_queries(source, tmp_path / "out", tasks)
+        chosen[tasks] = (tmp_path / "out").read_text().splitlines()
+    assert [len(x) for x in chosen.values()] == [5, 50, 100]
+    assert chosen[5] == chosen[50][:5] == chosen[None][:5]
+    assert chosen[5] != source.read_text().splitlines()[:5]
+
+
+def test_arguments():
+    args = run.parse_arguments(["--models", "GPT-OSS-20b", "--tasks", "all"])
+    assert (args.name, args.models[0].label, args.tasks) == ("main", "gpt-oss-20b", 0)
+    twice = ["--models", "gpt-oss-20b", "openai/gpt-oss-20b", "--tasks", "5"]
+    for wrong in (
+        [],
+        SMALL[:2],
+        ["--models", "unknown", "--tasks", "5"],
+        twice,
+        [*SMALL, "--tasks", "0"],
+        [*SMALL, "--name", "../x"],
+        [*SMALL, "--draws", "1"],
+        [*SMALL, "--workers", "0"],
+    ):
+        with pytest.raises(SystemExit):
+            run.parse_arguments(wrong)
+
+
+def test_the_script_of_the_paper():
+    script = (paths.ROOT / "scripts/paper.sh").read_text()
+    command = script.split("kv-retention run", 2)[2].replace("\\\n", " ").replace('"$@"', "")
+    args = run.parse_arguments([*shlex.split(command), "--tasks", "5"])
+    assert [m.label for m in args.models] == ["gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507"]
+    assert args.name == "paper" and len(args.benchmarks) == 2

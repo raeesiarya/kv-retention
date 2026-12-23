@@ -1,7 +1,6 @@
 """Calibration check (v): constructed tasks whose state is known by design.
 
-    uv run --extra gpu python -m kv_retention.calibration.known MODEL data/results/known.json \
-        --server http://localhost:30000
+    kv-retention known gpt-oss-20b known.json --server http://localhost:30000
 
 With `--server` the tasks run in AKV, otherwise in transformers.
 
@@ -33,11 +32,10 @@ from pathlib import Path
 
 import numpy as np
 
-from kv_retention.actions.parse import parse_action
+from kv_retention.actions.parse import normalize_answer, normalize_arguments
 from kv_retention.cache.conditions import depth_conditions, four_conditions
 from kv_retention.measure.estimators import STATES, depth_of_draws, depths, state_distribution
-from kv_retention.measure.replay import load_model, replay_step
-from kv_retention.trajectories.models import MODELS, Model
+from kv_retention.models import ConfigError, Model, find_config, load_settings, load_tokenizer
 from kv_retention.trajectories.partition import harness_messages, partition
 from kv_retention.trajectories.store import ModelCall, write_json
 
@@ -152,6 +150,8 @@ def check_known_states(
 ) -> dict:
     """The share of every state per design, over the draws in which Full submits the right
     code. In the other draws the model fails the task, and its state is not known."""
+    from kv_retention.measure.replay import replay_step
+
     random = np.random.default_rng(seed)
     results = {}
     for design in DESIGNS:
@@ -164,11 +164,10 @@ def check_known_states(
                 as_call(task, tokenizer, settings),
                 step=f"known/{design}/{number}",
                 draws=draws,
-                stop_ids=settings.stop_ids,
-                answers=True,
+                settings=settings,
+                answers=normalize_answer,
                 max_tokens=max_tokens,
                 seed=seed,
-                thinks=settings.thinks,
             )
             right = np.array([_submits(action, task.code) for action in result.actions["full"]])
             agreement = np.array([result.agreement[name] for name in ("new", "text", "kv", "full")])
@@ -197,6 +196,8 @@ def check_known_depths(
     max_tokens: int = 2048,
 ) -> dict:
     """The measured depths of raw tasks, over the draws in which Full is right."""
+    from kv_retention.measure.replay import replay_step
+
     random = np.random.default_rng([seed, 1])
     results = {}
     for depth in KNOWN_DEPTHS:
@@ -211,12 +212,11 @@ def check_known_depths(
                 call,
                 step=f"known/depth-{depth}/{number}",
                 draws=draws,
-                stop_ids=settings.stop_ids,
-                answers=True,
+                settings=settings,
+                answers=normalize_answer,
                 max_tokens=max_tokens,
                 seed=seed,
                 conditions=conditions,
-                thinks=settings.thinks,
             )
             right = np.array([_submits(action, task.code) for action in result.actions["full"]])
             solved += int(right.sum())
@@ -277,80 +277,81 @@ def check_known_answers(
 def _submits(action, code: str) -> bool:
     if action.kind != "call" or len(action.content) != 1 or action.content[0][0] != "submit":
         return False
-    expected = parse_action(
-        "<tool_call>"
-        + json.dumps({"name": "submit", "arguments": {"code": code}})
-        + "</tool_call>",
-        finished=True,
-        answers=True,
+    return action.content[0][1] == normalize_arguments({"code": code})
+
+
+def main(arguments: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="kv-retention known", description="Run tasks whose answer or state is known."
     )
-    return action == expected
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Classify tasks whose state is known.")
-    parser.add_argument("model", choices=MODELS)
+    parser.add_argument("model", help="see kv-retention list, or a .yaml file")
     parser.add_argument("out", type=Path)
     parser.add_argument("--tasks", type=int, default=25, help="per state")
     parser.add_argument("--draws", type=int, default=16)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--server", help="a running AKV server, such as http://localhost:30000")
-    args = parser.parse_args()
-    result = _in_akv(args) if args.server else _in_transformers(args)
+    args = parser.parse_args(arguments)
+    try:
+        model = find_config(args.model)
+    except ConfigError as error:
+        parser.error(str(error))
+    settings = load_settings(model.name, model.format)
+    result = (_in_akv if args.server else _in_transformers)(args, model.name, settings)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write_json(args.out, result)
     print(json.dumps(result, indent=2))
 
 
-def _in_akv(args) -> dict:
-    from transformers import AutoTokenizer
-
+def _in_akv(args, name: str, settings: Model) -> dict:
     from kv_retention.measure.akv import sample_step
     from kv_retention.serving.akv import Akv
 
-    server, settings = Akv(args.server), MODELS[args.model]
-    if server.model() != args.model:
+    server = Akv(args.server)
+    if server.model() != name:
         raise ValueError(f"the server runs {server.model()}")
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    tokenizer = load_tokenizer(name)
 
-    def sample(call, conditions, name):
+    def sample(call, conditions, label):
         sampled = sample_step(
-            server, tokenizer, settings, call, conditions, args.draws, True, args.max_tokens
+            server,
+            tokenizer,
+            settings,
+            call,
+            conditions,
+            args.draws,
+            normalize_answer,
+            args.max_tokens,
         )
         return {condition: actions for condition, (actions, _) in sampled.items()}
 
     answers = check_known_answers(sample, tokenizer, settings, tasks=args.tasks, seed=args.seed)
-    return {"model": args.model, "system": "akv", "seed": args.seed, "answers": answers}
+    return {"model": name, "system": "akv", "seed": args.seed, "answers": answers}
 
 
-def _in_transformers(args) -> dict:
-    model, tokenizer = load_model(args.model)
-    settings = MODELS[args.model]
+def _in_transformers(args, name: str, settings: Model) -> dict:
+    from kv_retention.measure.replay import load_model, replay_step
+
+    model, tokenizer = load_model(name)
     options = (args.tasks, args.draws, args.seed, args.max_tokens)
     result = check_known_states(model, tokenizer, settings, *options)
     result["depths"] = check_known_depths(model, tokenizer, settings, *options)
 
-    def sample(call, conditions, name):
+    def sample(call, conditions, label):
         return replay_step(
             model,
             tokenizer,
             call,
-            step=f"known/{name}",
+            step=f"known/{label}",
             draws=args.draws,
-            stop_ids=settings.stop_ids,
-            answers=True,
+            settings=settings,
+            answers=normalize_answer,
             max_tokens=args.max_tokens,
             seed=args.seed,
             conditions=conditions,
-            thinks=settings.thinks,
         ).actions
 
     result["answers"] = check_known_answers(
         sample, tokenizer, settings, ("latent",), args.tasks, args.seed
     )
     return result
-
-
-if __name__ == "__main__":
-    main()

@@ -2,8 +2,10 @@ import json
 
 import numpy as np
 
+from kv_retention.benchmarks.browsecomp import read_evaluations
+from kv_retention.benchmarks.swebench import read_report
 from kv_retention.trajectories.check import problems
-from kv_retention.trajectories.outcomes import attach, browsecomp_outcomes, swebench_outcomes
+from kv_retention.trajectories.outcomes import attach
 from kv_retention.trajectories.store import ModelCall, load_trajectory, save_call
 
 
@@ -80,7 +82,7 @@ def test_outcomes(tmp_path):
         result = {"query_id": query, "is_completed": completed, "response": response}
         path = evaluations / f"run_{query}_eval.json"
         path.write_text(json.dumps(result | {"judge_result": judge}))
-    outcomes = browsecomp_outcomes(evaluations)
+    outcomes = read_evaluations(evaluations)
     assert {k: v["success"] for k, v in outcomes.items()} == {"1": True, "2": None, "3": False}
 
     run = tmp_path / "run"
@@ -91,7 +93,7 @@ def test_outcomes(tmp_path):
 
     report = tmp_path / "report.json"
     report.write_text(json.dumps({"resolved_ids": ["a"], "error_ids": ["b"], "submitted_ids": []}))
-    assert swebench_outcomes(report) == {
+    assert read_report(report) == {
         "a": {"success": True, "status": "resolved"},
         "b": {"success": None, "status": "error"},
     }

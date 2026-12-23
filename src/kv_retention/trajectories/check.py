@@ -1,6 +1,6 @@
 """Summarize a recorded run and report what is wrong with it.
 
-    python -m kv_retention.trajectories.check RUN
+    kv-retention check data/runs/NAME/trajectories/RUN
 
 Exits with status 1 if a trajectory cannot be used for the measurement.
 """
@@ -30,10 +30,12 @@ def problems(trajectory: Trajectory) -> list[str]:
     return found
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Check a recorded run.")
+def main(arguments: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="kv-retention check", description="Check recorded trajectories."
+    )
     parser.add_argument("run", type=Path)
-    run = parser.parse_args().run
+    run = parser.parse_args(arguments).run
     bad = calls = steps = tokens = old_tool = old_harness = newest_harness = without_outcome = 0
     directories = trajectory_directories(run)
     for directory in directories:
@@ -60,7 +62,3 @@ def main() -> None:
         print(f"{old_harness / tokens:.1%} are old error messages of the harness, part of these")
         print(f"{newest_harness / steps:.1%} of the steps react to an error message of the harness")
     sys.exit(1 if bad or not directories else 0)
-
-
-if __name__ == "__main__":
-    main()

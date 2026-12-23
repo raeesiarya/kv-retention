@@ -3,6 +3,8 @@ import importlib
 import pytest
 
 SUBPACKAGES = [
+    "models",
+    "benchmarks",
     "trajectories",
     "cache",
     "generation",

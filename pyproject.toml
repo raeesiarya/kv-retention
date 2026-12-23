@@ -3,20 +3,29 @@ name = "kv-retention"
 version = "0.0.1"
 description = "Per-step measurement of which part of the context an LLM agent's next action depends on."
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
+    "huggingface-hub>=0.34",
+    "jinja2>=3.1",  # the chat templates
+    "matplotlib>=3.9",
     "numpy>=1.26",
+    "pyyaml>=6",
+    "transformers>=4.55",  # without torch only the tokenizers
 ]
 
+[project.scripts]
+kv-retention = "kv_retention.cli:main"
+
 [project.optional-dependencies]
-# Needed on the GPU machines only. The measurement code that runs on recorded
-# data (estimators, bootstrap, figures) must work without it.
+# Needed on the GPU machines only. Everything that runs on recorded data (reports, figures)
+# must work without it.
 gpu = [
     "torch>=2.4",
     "transformers>=5.27",
     "accelerate>=1.0",
     "apache-tvm-ffi==0.1.11",  # the compiler of AKV
-    "datasets>=3.0",
 ]
 
 [dependency-groups]
@@ -29,11 +38,9 @@ agents = [
     "transformers>=4.55",
 ]
 dev = [
-    "jinja2>=3.1",
     "openai>=1.97",
     "pytest>=8",
     "ruff>=0.8",
-    "transformers>=4.55",
 ]
 
 [build-system]

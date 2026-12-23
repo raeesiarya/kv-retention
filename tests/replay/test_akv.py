@@ -12,6 +12,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("tvm_ffi")
 
+from kv_retention.actions.parse import normalize_answer  # noqa: E402
 from kv_retention.analysis.report import load_steps, make_report  # noqa: E402
 from kv_retention.cache import conditions as c  # noqa: E402
 from kv_retention.cache.conditions import (  # noqa: E402
@@ -23,6 +24,7 @@ from kv_retention.cache.conditions import (  # noqa: E402
 from kv_retention.cache.restricted import condition_states  # noqa: E402
 from kv_retention.calibration.known import check_known_answers  # noqa: E402
 from kv_retention.measure.akv import measure_run, sample_step  # noqa: E402
+from kv_retention.models import NEUTRAL_SAMPLING  # noqa: E402
 from kv_retention.serving import akv  # noqa: E402
 from kv_retention.serving.akv import (  # noqa: E402
     NEVER,
@@ -34,9 +36,8 @@ from kv_retention.serving.akv import (  # noqa: E402
     sampling_params,
     visible_until,
 )
-from kv_retention.trajectories.models import MODELS, NEUTRAL_SAMPLING  # noqa: E402
 
-from ..trajectories.conftest import GPT_OSS, QWEN3, tokenizers  # noqa: E402, F401
+from ..trajectories.conftest import GPT_OSS, QWEN3, settings_of, tokenizers  # noqa: E402, F401
 from .conftest import SOURCE, TURN, N  # noqa: E402
 from .test_depth_location import forward  # noqa: E402
 from .test_run import SETTINGS, Tokenizer, controls, record  # noqa: E402
@@ -185,7 +186,7 @@ def test_measurement_of_a_run(fake, tmp_path):
     run = record(tmp_path / "run", None)
     # Two actions in turn, which depend on whether everything is visible.
     server = fake("m", lambda ids, i: finished([len(ids), i % 2, 0], 0))
-    arguments = (run, tmp_path / "out", server.client, Tokenizer(), "m", SETTINGS)
+    arguments = (run, tmp_path / "out", server.client, Tokenizer(), "m", SETTINGS, normalize_answer)
     server.failures = 1
     with pytest.raises(ServerError, match="scripted"):
         measure_run(*arguments, draws=4, workers=1)
@@ -199,7 +200,7 @@ def test_measurement_of_a_run(fake, tmp_path):
     with pytest.raises(ValueError, match="draws"):
         measure_run(*arguments, draws=8)
     with pytest.raises(ValueError, match="recorded with"):
-        measure_run(*arguments[:4], "other", SETTINGS)
+        measure_run(*arguments[:4], "other", SETTINGS, None)
 
     report = make_report(steps, resamples=100)
     values = {k: v["estimate"] for k, v in report["main"]["estimates"].items()}
@@ -220,7 +221,7 @@ def test_measurement_of_a_run(fake, tmp_path):
 @pytest.mark.parametrize("name", [QWEN3, GPT_OSS])
 def test_known_answers(fake, tokenizers, name):  # noqa: F811
     """A stand-in that submits the code if it can see it."""
-    tokenizer, settings = tokenizers[name], MODELS[name]
+    tokenizer, settings = tokenizers[name], settings_of(name)
 
     def answer(ids, i):
         text = tokenizer.decode(ids)
@@ -242,7 +243,9 @@ def test_known_answers(fake, tokenizers, name):  # noqa: F811
     client = fake(name, answer).client
 
     def sample(call, conditions, label):
-        sampled = sample_step(client, tokenizer, settings, call, conditions, 2, True, 50)
+        sampled = sample_step(
+            client, tokenizer, settings, call, conditions, 2, normalize_answer, 50
+        )
         return {condition: actions for condition, (actions, _) in sampled.items()}
 
     results = check_known_answers(sample, tokenizer, settings, tasks=2)
@@ -251,3 +254,30 @@ def test_known_answers(fake, tokenizers, name):  # noqa: F811
         for condition, expected in result["expected"].items():
             assert result["right"][condition] == expected, (design, condition)
     assert results["latent"]["right"]["kv"] == 0
+
+
+def test_from_a_recording_to_the_summary(fake, tokenizers, tmp_path, capsys):  # noqa: F811
+    """The commands, one after the other, with everything read from the recording."""
+    from kv_retention.cli import main
+    from kv_retention.trajectories.recording import Recording, write_recording
+
+    run = record(tmp_path / "trajectories" / "any-name", None)
+    write_recording(run, Recording("browsecomp", "Qwen3-x", QWEN3, "hermes-thinking"))
+    stop = settings_of(QWEN3).stop_ids[0]
+    text = "Hm.\n</think>\n\nExact Answer: {}"
+
+    def answer(ids, i):
+        output = tokenizers[QWEN3].encode(text.format(len(ids)), add_special_tokens=False)
+        return finished([*output, stop], stop)
+
+    server, out = fake(QWEN3, answer), tmp_path / "results" / "any-name"
+    main(["measure", str(run), str(out), "--server", server.client.url, "--draws", "4"])
+    config = json.loads((out / "config.json").read_text())
+    assert config["answers"] is True and config["analyses"] == ["depth", "rolling"]
+    step = json.loads((out / "a" / "0001.json").read_text())
+    assert step["conditions"]["full"]["actions"][0][0] == "answer"
+    with pytest.raises(SystemExit):
+        main(["measure", str(run), str(out), "--analyses", "mixed"])
+    main(["report", str(out)])
+    main(["summary", str(tmp_path)])
+    assert "| browsecomp | Qwen3-x | 2 |" in capsys.readouterr().out

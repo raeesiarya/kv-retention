@@ -1,7 +1,6 @@
 import numpy as np
 import pytest
 
-from kv_retention.trajectories.models import HARMONY, MODELS, QWEN
 from kv_retention.trajectories.partition import (
     PartitionError,
     Source,
@@ -11,8 +10,9 @@ from kv_retention.trajectories.partition import (
     partition,
 )
 
-from .conftest import GPT_OSS, QWEN3
-from .conftest import QWEN as QWEN_NAME
+from .conftest import HARMONY_FORMAT as HARMONY
+from .conftest import QWEN3, settings_of
+from .conftest import QWEN_FORMAT as QWEN
 
 START, USER, OWN, SYSTEM = QWEN.start, QWEN.user, QWEN.assistant, QWEN.instructions[0]
 P, S, O, N = Source  # noqa: E741
@@ -107,25 +107,9 @@ def test_empty_messages_are_turns_where_the_template_renders_them():
     assert (count_message_turns(messages), count_message_turns(messages, True)) == (1, 2)
 
 
-@pytest.mark.parametrize(
-    ("name", "start"),
-    [(QWEN_NAME, "<|im_start|>"), (QWEN3, "<|im_start|>"), (GPT_OSS, "<|start|>")],
-)
-def test_token_ids_match_the_tokenizers(tokenizers, name, start):
-    tokenizer, chat_format = tokenizers[name], MODELS[name].chat_format
-    assert tokenizer.convert_tokens_to_ids(start) == chat_format.start
-    assert tokenizer.encode("user", add_special_tokens=False) == [chat_format.user]
-    assert tokenizer.encode("assistant", add_special_tokens=False) == [chat_format.assistant]
-    opening = tokenizer.encode("\n<tool_response>\ntext", add_special_tokens=False)
-    assert tuple(opening[: len(chat_format.tool_response)]) == chat_format.tool_response
-    names = ("system", "developer")[: len(chat_format.instructions)]
-    for role, token in zip(names, chat_format.instructions, strict=True):
-        assert tokenizer.encode(role, add_special_tokens=False) == [token]
-
-
 def test_qwen3_context_with_reasoning(tokenizers):
     """An answer that is cut off in its reasoning is an empty message in the next prompt."""
-    tokenizer, model = tokenizers[QWEN3], MODELS[QWEN3]
+    tokenizer, model = tokenizers[QWEN3], settings_of(QWEN3)
     function = {"name": "bash", "arguments": {"command": "ls"}}
     call = {"role": "assistant", "content": "", "reasoning_content": "thought"}
     messages = [

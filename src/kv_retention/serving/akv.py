@@ -12,14 +12,14 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from functools import cache
-from pathlib import Path
 
 import numpy as np
 
+from kv_retention import paths
 from kv_retention.cache.conditions import Condition
-from kv_retention.trajectories.models import NEUTRAL_SAMPLING
+from kv_retention.models import NEUTRAL_SAMPLING
 
-SOURCE = Path(__file__).parents[3] / "third_party" / "AKV" / "akv" / "system"
+SOURCE = paths.THIRD_PARTY / "AKV" / "akv" / "system"
 NEVER = 2**31 - 1
 
 
@@ -144,7 +144,7 @@ class Output:
 
 
 class Akv:
-    """A client for a running server (scripts/serve_akv.sh)."""
+    """A client for a running server (kv-retention serve akv)."""
 
     def __init__(self, url: str = "http://localhost:30000", timeout: float = 3600) -> None:
         self.url, self.timeout = url.rstrip("/"), timeout

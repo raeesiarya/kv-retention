@@ -1,7 +1,6 @@
 """A recording proxy between an unmodified agent and a vLLM server.
 
-    python -m kv_retention.trajectories.proxy --model openai/gpt-oss-20b \
-        --tasks queries.tsv --out data/trajectories/browsecomp-gpt-oss-20b
+    kv-retention proxy --model gpt-oss-20b --benchmark browsecomp --tasks queries.tsv --out DIR
 
 The agent uses http://localhost:8100/v1 as its model server. Every model call is stored,
 including those that fail and those whose output the agent discards.
@@ -23,8 +22,9 @@ from pathlib import Path
 
 import numpy as np
 
+from kv_retention.benchmarks import benchmarks
+from kv_retention.models import NEUTRAL_SAMPLING, ConfigError, Model, find_config
 from kv_retention.trajectories import responses
-from kv_retention.trajectories.models import MODELS, NEUTRAL_SAMPLING, Model
 from kv_retention.trajectories.partition import (
     PartitionError,
     count_message_turns,
@@ -32,6 +32,7 @@ from kv_retention.trajectories.partition import (
     harness_messages,
     partition,
 )
+from kv_retention.trajectories.recording import Recording, write_recording
 from kv_retention.trajectories.store import ModelCall, call_indices, save_call
 
 log = logging.getLogger(__name__)
@@ -250,19 +251,25 @@ def make_server(recorder: Recorder, port: int, host: str = "127.0.0.1") -> Threa
     return Server((host, port), Handler)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Record the model calls of an agent.")
-    parser.add_argument("--model", required=True, choices=MODELS)
+def main(arguments: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="kv-retention proxy", description="Record the model calls of an agent."
+    )
+    parser.add_argument("--model", required=True, help="see kv-retention list, or a .yaml file")
+    parser.add_argument("--benchmark", required=True, choices=benchmarks())
     parser.add_argument("--tasks", required=True, type=Path, help=".tsv or .jsonl")
-    parser.add_argument("--out", required=True, type=Path, help="directory of the run")
+    parser.add_argument("--out", required=True, type=Path, help="directory of the trajectories")
     parser.add_argument("--server", default="http://localhost:8000/v1", help="vLLM server")
     parser.add_argument("--port", type=int, default=8100)
-    args = parser.parse_args()
+    args = parser.parse_args(arguments)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    recorder = Recorder(MODELS[args.model], args.server, args.out, load_tasks(args.tasks))
+    try:
+        model = find_config(args.model)
+    except ConfigError as error:
+        parser.error(str(error))
+    recording = Recording(args.benchmark, model.label, model.name, model.format)
+    settings = recording.settings()
+    write_recording(args.out, recording)
+    recorder = Recorder(settings, args.server, args.out, load_tasks(args.tasks))
     log.info("recording to %s, agents connect to http://localhost:%d/v1", args.out, args.port)
     make_server(recorder, args.port).serve_forever()
-
-
-if __name__ == "__main__":
-    main()

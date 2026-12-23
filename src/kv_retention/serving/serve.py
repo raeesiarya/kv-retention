@@ -1,0 +1,82 @@
+"""Start a model in vLLM, which the agents use, or in AKV, which measures. Needs a GPU.
+
+    kv-retention serve vllm gpt-oss-20b
+    kv-retention serve akv gpt-oss-20b --port 30000 -- --tp-size 2
+
+Options after -- go to the server, after those in the file of the model.
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from kv_retention import paths
+from kv_retention.models import ConfigError, ModelConfig, find_config
+
+VLLM_VERSION = "0.35.0"
+CONTEXT_LENGTH = 131_072  # the limit of gpt-oss
+PORTS = {"vllm": 8000, "akv": 30000}
+
+
+def vllm_command(
+    model: ModelConfig, port: int, context_length: int, version: str, options: list[str]
+) -> list[str]:
+    command = ["uvx", "--from", f"vllm=={version}", "vllm", "serve", model.name]
+    command += ["--port", str(port), "--max-model-len", str(context_length)]
+    return [*command, "--enable-auto-tool-choice", *model.vllm_options, *options]
+
+
+def akv_command(
+    model: ModelConfig, port: int, context_length: int, environment: Path, options: list[str]
+) -> list[str]:
+    command = [str(environment / "bin" / "python"), "-m", "akv.system.launch_server"]
+    command += ["--model-path", model.name, "--port", str(port)]
+    return [*command, "--context-length", str(context_length), *model.akv_options, *options]
+
+
+def install_akv(environment: Path) -> None:
+    """In an environment of its own, once. Compiles Rust and C++."""
+    if (environment / "installed").exists():
+        return
+    subprocess.run(
+        ["uv", "venv", "--python", "3.12", "--allow-existing", str(environment)], check=True
+    )
+    subprocess.run(
+        ["uv", "pip", "install", "-e", str(paths.THIRD_PARTY / "AKV")],
+        env=os.environ | {"VIRTUAL_ENV": str(environment)},
+        check=True,
+    )
+    (environment / "installed").touch()
+
+
+def main(arguments: list[str] | None = None) -> None:
+    arguments = list(sys.argv[1:] if arguments is None else arguments)
+    options: list[str] = []
+    if "--" in arguments:
+        split = arguments.index("--")
+        arguments, options = arguments[:split], arguments[split + 1 :]
+    parser = argparse.ArgumentParser(
+        prog="kv-retention serve",
+        description="Start a model in vLLM or AKV. Options after -- go to the server.",
+    )
+    parser.add_argument("system", choices=PORTS)
+    parser.add_argument("model", help="see kv-retention list, or a .yaml file")
+    parser.add_argument("--port", type=int, help="default: 8000 for vllm, 30000 for akv")
+    parser.add_argument("--context-length", type=int, default=CONTEXT_LENGTH)
+    parser.add_argument("--vllm-version", default=VLLM_VERSION)
+    parser.add_argument("--data-dir", type=Path, default=paths.DATA, help="for the AKV install")
+    args = parser.parse_args(arguments)
+    try:
+        model = find_config(args.model)
+    except ConfigError as error:
+        parser.error(str(error))
+    port = args.port or PORTS[args.system]
+    if args.system == "vllm":
+        command = vllm_command(model, port, args.context_length, args.vllm_version, options)
+    else:
+        environment = args.data_dir.resolve() / "akv-environment"
+        install_akv(environment)
+        command = akv_command(model, port, args.context_length, environment, options)
+    os.execvp(command[0], command)
