@@ -72,8 +72,10 @@ class BrowseComp(Benchmark):
             command += ["--output-dir", str(job.agent), "--num-threads", str(job.workers)]
             job.runner.run(name, [*command, *SEARCHER], cwd=SOURCE)
             return
-        # The agent for all other models. It runs one query at a time and names its files by
-        # the second, so every worker gets a part of the queries and a directory of its own.
+        # The agent for all other models. BrowseComp-Plus has a separate one for Tongyi
+        # DeepResearch, with other prompts. It is not used, so that the model differs from Qwen3
+        # in its training and not in its agent. This agent runs one query at a time and names its
+        # files by the second, so every worker gets a part of the queries and its own directory.
         lines = [] if job.runner.dry else tasks.read_text(encoding="utf-8").splitlines(True)
         commands = {}
         for worker in range(job.workers if job.runner.dry else min(job.workers, len(lines))):

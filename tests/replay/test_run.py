@@ -19,6 +19,7 @@ from ..trajectories.conftest import (  # noqa: E402, F401
     GPT_OSS,
     QWEN3,
     QWEN_FORMAT,
+    TONGYI,
     settings_of,
     tokenizers,
 )
@@ -97,7 +98,7 @@ def test_chosen_steps():
     assert chosen_steps(task("a", 2), 10, 0) == []
 
 
-@pytest.mark.parametrize("name", [QWEN3, GPT_OSS])
+@pytest.mark.parametrize("name", [QWEN3, TONGYI, GPT_OSS])
 def test_details_that_only_old_responses_have(tokenizers, name):  # noqa: F811
     tokenizer = tokenizers[name]
 
@@ -132,7 +133,7 @@ def test_tool_label():
     assert tool_label(two) == "bash:ls" and tool_labels(two) == "bash:ls + bash:cat"
 
 
-@pytest.mark.parametrize("name", [QWEN_NAME, QWEN3, GPT_OSS])
+@pytest.mark.parametrize("name", [QWEN_NAME, QWEN3, TONGYI, GPT_OSS])
 def test_known_tasks_have_the_code_where_the_design_says(tokenizers, name):  # noqa: F811
     tokenizer = tokenizers[name]
     expected = {"reflex": {N}, "written": {S, O}, "raw": {O}, "latent": {O}}

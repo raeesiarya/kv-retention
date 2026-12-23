@@ -268,7 +268,7 @@ def main(arguments: list[str] | None = None) -> None:
     except ConfigError as error:
         parser.error(str(error))
     recording = Recording(args.benchmark, model.label, model.name, model.format)
-    settings = recording.settings()
+    settings = model.settings()
     write_recording(args.out, recording)
     recorder = Recorder(settings, args.server, args.out, load_tasks(args.tasks))
     log.info("recording to %s, agents connect to http://localhost:%d/v1", args.out, args.port)

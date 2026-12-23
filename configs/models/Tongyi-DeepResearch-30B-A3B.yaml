@@ -1,0 +1,6 @@
+name: Alibaba-NLP/Tongyi-DeepResearch-30B-A3B
+format: hermes-think-tag
+vllm_options: [--tool-call-parser, hermes, --reasoning-parser, deepseek_r1]
+# The model has no generation_config.json. These are the settings of its authors, from
+# .env.example in https://github.com/Alibaba-NLP/DeepResearch and its inference script.
+sampling: {temperature: 0.85, top_p: 0.95, presence_penalty: 1.1}

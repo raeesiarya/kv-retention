@@ -34,7 +34,7 @@ import numpy as np
 from kv_retention.actions.parse import normalize_answer, normalize_arguments
 from kv_retention.cache.conditions import depth_conditions, four_conditions
 from kv_retention.measure.akv import sample_step
-from kv_retention.models import ConfigError, Model, find_config, load_settings, load_tokenizer
+from kv_retention.models import ConfigError, Model, find_config, load_tokenizer
 from kv_retention.serving.akv import Akv
 from kv_retention.trajectories.partition import harness_messages, partition
 from kv_retention.trajectories.store import ModelCall, write_json
@@ -202,7 +202,7 @@ def main(arguments: list[str] | None = None) -> None:
         model = find_config(args.model)
     except ConfigError as error:
         parser.error(str(error))
-    settings, tokenizer = load_settings(model.name, model.format), load_tokenizer(model.name)
+    settings, tokenizer = model.settings(), load_tokenizer(model.name)
     server = Akv(args.server)
     if server.model() != model.name:
         raise ValueError(f"the server runs {server.model()}")

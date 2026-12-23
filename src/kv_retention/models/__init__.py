@@ -2,11 +2,12 @@
 
 The file holds only what cannot be looked up: the name, the chat format and the options of
 the servers. The token ids, the tokens that end an output and the sampling settings are read
-from the files of the model on Hugging Face.
+from the files of the model on Hugging Face. `sampling` is for models that have no
+generation_config.json, or a wrong one.
 """
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
 
@@ -41,6 +42,11 @@ class ModelConfig:
     format: str
     vllm_options: tuple[str, ...] = ()
     akv_options: tuple[str, ...] = ()
+    sampling: dict = field(default_factory=dict)  # comes before generation_config.json
+
+    def settings(self) -> "Model":
+        model = load_settings(self.name, self.format)
+        return replace(model, generation_config=model.generation_config | self.sampling)
 
     @property
     def argument(self) -> str:
@@ -68,7 +74,7 @@ def read_config(path: Path) -> ModelConfig:
     content = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(content, dict):
         raise ConfigError(f"{path}: not a mapping")
-    allowed = {"name", "format", "vllm_options", "akv_options"}
+    allowed = {"name", "format", "vllm_options", "akv_options", "sampling"}
     if unknown := sorted(set(content) - allowed):
         raise ConfigError(f"{path}: unknown keys: {', '.join(map(str, unknown))}")
     for key in ("name", "format"):
@@ -82,7 +88,17 @@ def read_config(path: Path) -> ModelConfig:
         if not isinstance(value, list):
             raise ConfigError(f"{path}: {key} is not a list")
         options[key] = tuple(map(str, value))
-    return ModelConfig(path.stem, path.resolve(), content["name"], content["format"], **options)
+    sampling = content.get("sampling", {})
+    if not isinstance(sampling, dict) or set(sampling) - set(NEUTRAL_SAMPLING):
+        raise ConfigError(f"{path}: sampling has other keys than {', '.join(NEUTRAL_SAMPLING)}")
+    return ModelConfig(
+        path.stem,
+        path.resolve(),
+        content["name"],
+        content["format"],
+        sampling=sampling,
+        **options,
+    )
 
 
 def model_configs() -> dict[str, ModelConfig]:
@@ -107,13 +123,24 @@ def find_config(model: str) -> ModelConfig:
 
 
 def _generation_config(name: str) -> dict:
-    if Path(name).is_dir():
-        path = Path(name) / "generation_config.json"
-    else:
-        from huggingface_hub import hf_hub_download
+    """Without this file only the token that ends an output is known, from config.json."""
 
-        path = Path(hf_hub_download(name, "generation_config.json"))
-    return json.loads(path.read_text(encoding="utf-8"))
+    def read(file: str) -> dict:
+        path = Path(name) / file
+        if not Path(name).is_dir():
+            from huggingface_hub import hf_hub_download
+
+            path = Path(hf_hub_download(name, file))
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+    try:
+        return read("generation_config.json")
+    except LocalEntryNotFoundError:
+        raise  # there is no connection, so the model may well have the file
+    except (EntryNotFoundError, FileNotFoundError):
+        return {"eos_token_id": read("config.json").get("eos_token_id")}
 
 
 @cache
@@ -125,11 +152,11 @@ def load_tokenizer(name: str):
 
 @cache
 def load_settings(name: str, format: str) -> Model:
-    """Reads the tokenizer and generation_config.json, and downloads them the first time."""
+    """Reads the files of the model, and downloads them the first time."""
     content = _generation_config(name)
     stop = content.get("eos_token_id")
     if stop is None:
-        raise ConfigError(f"generation_config.json of {name} has no eos_token_id")
+        raise ConfigError(f"the files of {name} have no eos_token_id")
     return Model(
         chat_format=FORMATS[format].read(load_tokenizer(name)),
         stop_ids=tuple(stop) if isinstance(stop, list) else (stop,),

@@ -4,7 +4,7 @@ import os
 
 import pytest
 
-from kv_retention import doctor
+from kv_retention import doctor, models
 from kv_retention.benchmarks import benchmarks
 from kv_retention.models import (
     ConfigError,
@@ -22,6 +22,8 @@ from .trajectories.conftest import (
     QWEN3,
     QWEN3_FORMAT,
     QWEN_FORMAT,
+    TONGYI,
+    TONGYI_FORMAT,
     settings_of,
 )
 
@@ -57,6 +59,12 @@ def test_every_model_has_the_format_of_its_file(label):
             (151645, 151643),
             {"temperature": 0.6, "top_p": 0.95, "top_k": 20},
         ),
+        (
+            TONGYI,
+            TONGYI_FORMAT,
+            (151645,),
+            {"temperature": 0.85, "top_p": 0.95, "presence_penalty": 1.1},
+        ),
         (GPT_OSS, HARMONY_FORMAT, (200002, 199999, 200012), {}),
     ],
 )
@@ -72,6 +80,22 @@ def test_a_wrong_format_is_noticed():
     for format in ("hermes", "harmony"):
         with pytest.raises(FormatError):
             load_settings(QWEN3, format)
+
+
+def test_a_missing_generation_config(tmp_path, monkeypatch):
+    errors = pytest.importorskip("huggingface_hub.errors")
+    (tmp_path / "config.json").write_text('{"eos_token_id": 7, "temperature": 3}')
+    assert models._generation_config(str(tmp_path)) == {"eos_token_id": 7}
+    (tmp_path / "generation_config.json").write_text('{"eos_token_id": [7, 8]}')
+    assert models._generation_config(str(tmp_path)) == {"eos_token_id": [7, 8]}
+
+    # Without a connection it is not known whether the model has one.
+    def offline(*_):
+        raise errors.LocalEntryNotFoundError("offline")
+
+    monkeypatch.setattr("huggingface_hub.hf_hub_download", offline)
+    with pytest.raises(errors.LocalEntryNotFoundError):
+        models._generation_config("a/b")
 
 
 def test_a_file_outside_of_the_repository(tmp_path):
@@ -90,6 +114,7 @@ def test_a_file_outside_of_the_repository(tmp_path):
         ("name: a/b\nformat: other", "format is none of hermes"),
         ("name: a/b\nformat: hermes\nvllm: []", "unknown keys: vllm"),
         ("name: a/b\nformat: hermes\nvllm_options: --x", "not a list"),
+        ("name: a/b\nformat: hermes\nsampling: {temp: 1}", "sampling has other keys"),
         ("- a", "not a mapping"),
     ],
 )

@@ -240,7 +240,8 @@ def test_stop_reaches_the_children(tmp_path):
 
 def test_a_dry_run(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(signal, "signal", lambda *_: None)
-    models = ["--models", "gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507"]
+    names = ["gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507", "Tongyi-DeepResearch-30B-A3B"]
+    models = ["--models", *names]
     options = [*models, "--tasks", "50", "--workers", "2", "--data-dir", str(tmp_path)]
     run.main(
         [
@@ -259,15 +260,15 @@ def test_a_dry_run(monkeypatch, capsys, tmp_path):
     (gpt,) = (line for line in lines if "oss_client.py" in line)
     assert "--searcher-type bm25" in gpt and "http://localhost:1234/v1" in gpt
     qwen = [line for line in lines if "qwen_client.py" in line]
-    assert len(qwen) == 2 and all("--mcp-url http://127.0.0.1:4321/mcp" in q for q in qwen)
-    assert sum("mcp_server.py" in line for line in lines) == 1
+    assert len(qwen) == 4 and all("--mcp-url http://127.0.0.1:4321/mcp" in q for q in qwen)
+    assert sum("mcp_server.py" in line for line in lines) == 2
     agents = [line for line in lines if "mini-extra swebench" in line]
-    assert len(agents) == 2 and all("--shuffle --slice 0:50" in a for a in agents)
+    assert len(agents) == 3 and all("--shuffle --slice 0:50" in a for a in agents)
     assert all("api_base=http://localhost:1234/v1" in a for a in agents)
-    assert sum(line.startswith("kv-retention serve akv") for line in lines) == 4
-    assert sum("swebench.harness.run_evaluation" in line for line in lines) == 2
+    assert sum(line.startswith("kv-retention serve akv") for line in lines) == 6
+    assert sum("swebench.harness.run_evaluation" in line for line in lines) == 3
     measured = [line for line in lines if line.startswith("kv-retention measure")]
-    assert len(measured) == 4 and all("--workers 12" in line for line in measured)
+    assert len(measured) == 6 and all("--workers 12" in line for line in measured)
     assert not any("evaluate-browsecomp" in line for line in lines)
 
 
@@ -313,5 +314,6 @@ def test_the_script_of_the_paper():
     script = (paths.ROOT / "scripts/paper.sh").read_text()
     command = script.split("kv-retention run", 2)[2].replace("\\\n", " ").replace('"$@"', "")
     args = run.parse_arguments([*shlex.split(command), "--tasks", "5"])
-    assert [m.label for m in args.models] == ["gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507"]
+    names = ["gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507", "Tongyi-DeepResearch-30B-A3B"]
+    assert [m.label for m in args.models] == names
     assert args.name == "paper" and len(args.benchmarks) == 2

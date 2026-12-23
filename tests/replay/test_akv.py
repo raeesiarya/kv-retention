@@ -36,7 +36,7 @@ from kv_retention.serving.akv import (  # noqa: E402
 )
 from kv_retention.trajectories.store import load_outputs, load_trajectory  # noqa: E402
 
-from ..trajectories.conftest import GPT_OSS, QWEN3, settings_of, tokenizers  # noqa: E402, F401
+from ..trajectories.conftest import GPT_OSS, QWEN3, TONGYI, settings_of, tokenizers  # noqa: E402, F401
 from .conftest import SOURCE, TURN, N  # noqa: E402
 from .reference import condition_states  # noqa: E402
 from .test_depth import forward  # noqa: E402
@@ -245,7 +245,7 @@ def test_some_steps_of_every_task(fake, tmp_path):
         measure_run(*arguments, draws=2, steps_per_task=1)
 
 
-@pytest.mark.parametrize("name", [QWEN3, GPT_OSS])
+@pytest.mark.parametrize("name", [QWEN3, TONGYI, GPT_OSS])
 def test_known_answers(fake, tokenizers, name):  # noqa: F811
     """A stand-in that submits the code if it can see it."""
     tokenizer, settings = tokenizers[name], settings_of(name)
@@ -258,9 +258,10 @@ def test_known_answers(fake, tokenizers, name):  # noqa: F811
         found = re.search(table, text)
         code = found.group(1) if found else "unknown"
         call = json.dumps({"code": code})
-        if name == QWEN3:
+        if name != GPT_OSS:
             body = f'{{"name": "submit", "arguments": {call}}}'
-            text = f"Hm.\n</think>\n\n<tool_call>\n{body}\n</tool_call><|im_end|>"
+            opening = "<think>\n" if name == TONGYI else ""
+            text = f"{opening}Hm.\n</think>\n\n<tool_call>\n{body}\n</tool_call><|im_end|>"
         else:
             text = f"<|channel|>commentary to=functions.submit <|constrain|>json<|message|>{call}"
             text += "<|call|>"

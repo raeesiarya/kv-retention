@@ -5,7 +5,7 @@ import pytest
 from kv_retention.actions.parse import MALFORMED, parse_action
 from kv_retention.benchmarks.browsecomp import exact_answer
 
-from ..trajectories.conftest import HARMONY_FORMAT, QWEN3_FORMAT, QWEN_FORMAT
+from ..trajectories.conftest import HARMONY_FORMAT, QWEN3_FORMAT, QWEN_FORMAT, TONGYI_FORMAT
 
 
 def hermes(arguments, name="bash", before="Let me look."):
@@ -61,9 +61,12 @@ def test_malformed_outputs_are_one_action(text):
     assert action(text) == MALFORMED
 
 
-def test_output_that_begins_inside_of_the_reasoning():
+@pytest.mark.parametrize(
+    ("chat_format", "opening"), [(QWEN3_FORMAT, ""), (TONGYI_FORMAT, "<think>\n")]
+)
+def test_output_that_begins_with_reasoning(chat_format, opening):
     def thinking(text, finished=True):
-        return parse_action(text, finished, QWEN3_FORMAT, exact_answer)
+        return parse_action(opening + text, finished, chat_format, exact_answer)
 
     call = hermes({"command": "ls"}, before="")
     mentioned = hermes({"command": "rm"}, before="I could write")

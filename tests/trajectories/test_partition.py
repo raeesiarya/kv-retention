@@ -11,7 +11,7 @@ from kv_retention.trajectories.partition import (
 )
 
 from .conftest import HARMONY_FORMAT as HARMONY
-from .conftest import QWEN3, settings_of
+from .conftest import QWEN3, TONGYI, settings_of
 from .conftest import QWEN_FORMAT as QWEN
 
 START, USER, OWN, SYSTEM = QWEN.start, QWEN.user, QWEN.assistant, QWEN.instructions[0]
@@ -107,9 +107,10 @@ def test_empty_messages_are_turns_where_the_template_renders_them():
     assert (count_message_turns(messages), count_message_turns(messages, True)) == (1, 2)
 
 
-def test_qwen3_context_with_reasoning(tokenizers):
+@pytest.mark.parametrize(("name", "opening"), [(QWEN3, "<think>\n"), (TONGYI, "")])
+def test_context_with_reasoning(tokenizers, name, opening):
     """An answer that is cut off in its reasoning is an empty message in the next prompt."""
-    tokenizer, model = tokenizers[QWEN3], settings_of(QWEN3)
+    tokenizer, model = tokenizers[name], settings_of(name)
     function = {"name": "bash", "arguments": {"command": "ls"}}
     call = {"role": "assistant", "content": "", "reasoning_content": "thought"}
     messages = [
@@ -123,7 +124,7 @@ def test_qwen3_context_with_reasoning(tokenizers):
         text = tokenizer.apply_chat_template(
             messages[:count], add_generation_prompt=True, tokenize=False
         )
-        assert text.endswith("<|im_start|>assistant\n<think>\n")
+        assert text.endswith("<|im_start|>assistant\n" + opening)
         ids = np.array(tokenizer.encode(text, add_special_tokens=False))
         source, turn = partition(ids, model.chat_format)
         assert count_turns(turn) == count_message_turns(messages[:count], True) == count // 2
