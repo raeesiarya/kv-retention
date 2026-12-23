@@ -13,7 +13,7 @@ VOCABULARY = 50
 def tiny_model(kind: str, implementation: str | None = None):
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
-    from kv_retention.cache.attention import NAME
+    from .reference import NAME
 
     torch.manual_seed(0)
     common = {"vocab_size": VOCABULARY, "hidden_size": 32, "intermediate_size": 48}

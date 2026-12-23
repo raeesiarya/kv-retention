@@ -2,6 +2,7 @@
 
 import json
 import threading
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -12,6 +13,7 @@ from kv_retention.trajectories.proxy import Recorder, make_server
 
 QWEN = "Qwen/Qwen2.5-7B-Instruct-1M"
 QWEN3 = "Qwen/Qwen3-30B-A3B-Thinking-2507"
+TONGYI = "Alibaba-NLP/Tongyi-DeepResearch-30B-A3B"
 GPT_OSS = "openai/gpt-oss-20b"
 # The token ids that the formats have to find in the tokenizers. Written down by hand.
 QWEN_FORMAT = ChatFormat(
@@ -34,6 +36,7 @@ QWEN3_FORMAT = ChatFormat(
     empty_messages=True,
     thinks=True,
 )
+TONGYI_FORMAT = replace(QWEN3_FORMAT, prefix=3)  # without <think> and a line break
 HARMONY_FORMAT = ChatFormat(
     start=200006,  # <|start|>
     user=1428,
@@ -46,15 +49,17 @@ TASKS = {"1": "Who wrote it?", "12": "Who wrote it? And when?", "a__b-3": "Fix t
 
 
 def settings_of(name: str) -> Model:
-    config = find_config(name)
-    return load_settings(config.name, config.format)
+    if name == QWEN:  # the small models of the local tests have its format
+        return load_settings(QWEN, "hermes")
+    return find_config(name).settings()
 
 
 @pytest.fixture(scope="session")
 def tokenizers():
     transformers = pytest.importorskip("transformers")
+    names = (QWEN, QWEN3, TONGYI, GPT_OSS)
     try:
-        return {m: transformers.AutoTokenizer.from_pretrained(m) for m in (QWEN, QWEN3, GPT_OSS)}
+        return {m: transformers.AutoTokenizer.from_pretrained(m) for m in names}
     except OSError as error:
         pytest.skip(f"tokenizers are not available: {error}")
 

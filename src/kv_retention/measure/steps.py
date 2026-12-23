@@ -1,5 +1,4 @@
-"""What is measured at a step, and how it is described. The same for AKV and transformers, and
-needs numpy only."""
+"""What is measured at a step, and how it is described. Needs numpy only."""
 
 import hashlib
 import json
@@ -16,7 +15,6 @@ from kv_retention.cache.conditions import (
     depth_conditions,
     four_conditions,
     latest_tool_responses,
-    mixed_conditions,
     rolling_conditions,
 )
 from kv_retention.calibration.controls import control_conditions
@@ -24,8 +22,7 @@ from kv_retention.models import Model
 from kv_retention.trajectories.partition import Source
 from kv_retention.trajectories.store import ModelCall, Trajectory
 
-ANALYSES = ("depth", "rolling", "mixed")
-AKV_ANALYSES = ("depth", "rolling")  # AKV cannot mix two caches
+ANALYSES = ("depth", "rolling")
 
 # How a benchmark normalizes an answer in plain text, see Benchmark.answers
 Answers = Callable[[str], str] | None
@@ -57,9 +54,9 @@ def _call_label(name: str, arguments: str) -> str:
         return name
 
 
-def step_conditions(call: ModelCall, random, layer_types: list[str], analyses) -> list[Condition]:
-    """Everything that is measured at one step. Depth and location are about old tool
-    responses, so a step without any has the four conditions and their controls only."""
+def step_conditions(call: ModelCall, random, analyses) -> list[Condition]:
+    """Everything that is measured at one step. Depth and the rolling cache are about old
+    tool responses, so a step without any has the four conditions and their controls only."""
     source, turn = call.source, call.turn
     conditions = four_conditions(source) + control_conditions(source, random)
     if (source == Source.OLD_TOOL).any():
@@ -67,9 +64,26 @@ def step_conditions(call: ModelCall, random, layer_types: list[str], analyses) -
             conditions += depth_conditions(source, turn)
         if "rolling" in analyses:
             conditions += rolling_conditions(source, turn)
-        if "mixed" in analyses:
-            conditions += mixed_conditions(source, layer_types)
     return conditions
+
+
+def positive(value: str) -> int:
+    """The type of an option."""
+    if int(value) < 1:
+        raise ValueError
+    return int(value)
+
+
+def chosen_steps(trajectory: Trajectory, count: int | None, seed: int) -> list[int]:
+    """Which steps of a task are measured: all, or `count` random ones that have old tool
+    responses, since the others say nothing about them. A larger count adds steps to those of
+    a smaller one."""
+    if count is None:
+        return list(range(len(trajectory.steps)))
+    useful = [i for i, c in enumerate(trajectory.steps) if (c.source == Source.OLD_TOOL).any()]
+    digest = hashlib.sha256(f"steps/{seed}/{trajectory.task_id}".encode()).digest()
+    random = np.random.default_rng(int.from_bytes(digest[:16], "big"))
+    return sorted(int(i) for i in random.permutation(useful)[:count])
 
 
 def control_random(seed: int, name: str) -> np.random.Generator:
@@ -86,17 +100,45 @@ def output_limit(call: ModelCall, max_tokens: int, context_limit: int) -> int:
     return limit
 
 
+def _words(text: str) -> set[str]:
+    """Names, numbers and other words of at least three characters. gpt-oss shows tool
+    responses as JSON, in which line breaks and some letters are escaped."""
+    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda found: chr(int(found.group(1), 16)), text)
+    text = re.sub(r"\\+[nrt]", " ", text)
+    return set(re.findall(r"\w{3,}", text.casefold()))
+
+
+def _words_of(call: ModelCall, mask: np.ndarray, tokenizer) -> set[str]:
+    """The words of the tokens in a mask, without joining parts that are not neighbours."""
+    edges = np.flatnonzero(np.diff(np.concatenate([[0], mask.astype(np.int8), [0]])))
+    parts = (tokenizer.decode(call.prompt_ids[a:b]) for a, b in edges.reshape(-1, 2))
+    return _words(" ".join(parts))
+
+
+def only_in_old(call: ModelCall, action: Action, tokenizer) -> list[str]:
+    """The words of an action that an old tool response has, and that are nowhere in what
+    the step sees under Text and Kv. Without the old responses, the agent can know such a
+    detail only from the cache of its own messages."""
+    old = call.source == Source.OLD_TOOL
+    used = _words(" ".join(part if isinstance(part, str) else part[1] for part in action.content))
+    if not used or not old.any():
+        return []
+    hidden = _words_of(call, old, tokenizer) - _words_of(call, ~old, tokenizer)
+    return sorted(used & hidden)
+
+
 def describe_step(
     trajectory: Trajectory, index: int, tokenizer, settings: Model, answers: Answers
 ) -> dict:
     """What the results are broken down by."""
 
-    def recorded(call: ModelCall) -> str:
+    def recorded(call: ModelCall) -> Action:
         finished = len(call.output_ids) > 0 and int(call.output_ids[-1]) in settings.stop_ids
         text = tokenizer.decode(call.output_ids)
-        return tool_label(parse_action(text, finished, settings.chat_format, answers))
+        return parse_action(text, finished, settings.chat_format, answers)
 
     call = trajectory.steps[index]
+    action = recorded(call)
     counts = [int((call.source == value).sum()) for value in Source]
     newest = call.source == Source.NEW_TOOL
     return {
@@ -107,8 +149,10 @@ def describe_step(
         # |O_t^(k)|, the tokens that depth k restores
         "restored": {k: int(latest_tool_responses(call.source, call.turn, k).sum()) for k in DEPTHS}
         | {"full": counts[Source.OLD_TOOL]},
-        "tool": recorded(call),
-        "answered_tool": recorded(trajectory.steps[index - 1]) if index else None,
+        "tool": tool_label(action),
+        # From the recorded action, which none of the measured draws depends on
+        "only_in_old": only_in_old(call, action, tokenizer),
+        "answered_tool": tool_label(recorded(trajectory.steps[index - 1])) if index else None,
         "harness_in_newest": bool(call.harness[newest].any()),
         "harness_tokens_in_old": int(call.harness[call.source == Source.OLD_TOOL].sum()),
     }

@@ -1,5 +1,0 @@
-# Has a repetition penalty, so it can be recorded and measured with `--system transformers`,
-# but not in AKV.
-name: Qwen/Qwen2.5-7B-Instruct-1M
-format: hermes
-vllm_options: [--tool-call-parser, hermes]

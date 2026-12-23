@@ -62,7 +62,7 @@ def main(arguments: list[str] | None = None) -> None:
         description="Start a model in vLLM or AKV. Options after -- go to the server.",
     )
     parser.add_argument("system", choices=PORTS)
-    parser.add_argument("model", help="see kv-retention list, or a .yaml file")
+    parser.add_argument("model", help="a name in configs/models, or a .yaml file")
     parser.add_argument("--port", type=int, help="default: 8000 for vllm, 30000 for akv")
     parser.add_argument("--context-length", type=int, default=CONTEXT_LENGTH)
     parser.add_argument("--vllm-version", default=VLLM_VERSION)

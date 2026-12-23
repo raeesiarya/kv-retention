@@ -1,3 +1,1 @@
-"""KV caches computed under restricted attention: the four conditions (New, Text,
-Kv, Full), the rolling cache and the mixed caches.
-"""
+"""What a step can attend to, and what its KV cache was computed with."""

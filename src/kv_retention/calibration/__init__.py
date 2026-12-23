@@ -1,3 +1,1 @@
-"""The five calibration checks: identity, random control, nesting, positions and
-known states.
-"""
+"""The calibration checks: identity, random control, positions and known tasks."""

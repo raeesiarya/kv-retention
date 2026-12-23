@@ -18,10 +18,8 @@ from kv_retention.cache import conditions as c  # noqa: E402
 from kv_retention.cache.conditions import (  # noqa: E402
     depth_conditions,
     four_conditions,
-    mixed_conditions,
     rolling_conditions,
 )
-from kv_retention.cache.restricted import condition_states  # noqa: E402
 from kv_retention.calibration.known import check_known_answers  # noqa: E402
 from kv_retention.measure.akv import measure_run, sample_step  # noqa: E402
 from kv_retention.models import NEUTRAL_SAMPLING  # noqa: E402
@@ -36,10 +34,12 @@ from kv_retention.serving.akv import (  # noqa: E402
     sampling_params,
     visible_until,
 )
+from kv_retention.trajectories.store import load_outputs, load_trajectory  # noqa: E402
 
-from ..trajectories.conftest import GPT_OSS, QWEN3, settings_of, tokenizers  # noqa: E402, F401
+from ..trajectories.conftest import GPT_OSS, QWEN3, TONGYI, settings_of, tokenizers  # noqa: E402, F401
 from .conftest import SOURCE, TURN, N  # noqa: E402
-from .test_depth_location import forward  # noqa: E402
+from .reference import condition_states  # noqa: E402
+from .test_depth import forward  # noqa: E402
 from .test_run import SETTINGS, Tokenizer, controls, record  # noqa: E402
 
 if not akv.SOURCE.is_dir():
@@ -57,7 +57,7 @@ def decoded(request):
 
 def test_programs_give_the_caches_of_the_conditions(model, prompt_ids, monkeypatch):
     """A token attends to those before it that AKV has not dropped yet. The model under this
-    mask gives the same next token as the caches of this repository."""
+    mask gives the same next token as the caches of the reference."""
     monkeypatch.setattr(c, "ROLLING", (1, 2, 3))
     conditions = four_conditions(SOURCE) + depth_conditions(SOURCE, TURN)[:2]
     conditions += rolling_conditions(SOURCE, TURN) + [controls()[1]]
@@ -97,9 +97,6 @@ def test_ordinary_requests(prompt_ids):
     assert make_request(prompt_ids, NEWEST, again) == {"input_ids": prompt_ids.tolist()}
     text = make_request(prompt_ids, NEWEST, contiguous)
     assert text == {"input_ids": prompt_ids[four_conditions(SOURCE)[1].visible].tolist()}
-    with pytest.raises(ValueError, match="mix"):
-        mixed = {m.name: m for m in mixed_conditions(SOURCE, ["full_attention"] * 4)}
-        make_request(prompt_ids, NEWEST, mixed["upper_50"])
 
 
 def test_sampling_params():
@@ -149,7 +146,9 @@ class FakeAkv:
 
 
 def finished(ids, matched):
-    return {"output_ids": ids, "meta_info": {"finish_reason": {"type": "stop", "matched": matched}}}
+    meta = {"finish_reason": {"type": "stop", "matched": matched}}
+    meta["output_token_logprobs"] = [[-0.5 * i, token, None] for i, token in enumerate(ids)]
+    return {"output_ids": ids, "meta_info": meta}
 
 
 @pytest.fixture
@@ -172,18 +171,25 @@ def test_outputs(fake):
         ({"type": "stop", "matched": 0}, ([5, 0], True)),
         ({"type": "length", "length": 2}, ([5], False)),
     ):
-        answer = {"output_ids": [5], "meta_info": {"finish_reason": reason}}
+        meta = {"finish_reason": reason, "output_token_logprobs": [[-1.5, 5, None]]}
+        answer = {"output_ids": [5], "meta_info": meta}
         (output,) = fake("m", lambda ids, i, a=answer: a).client.generate(
             {"input_ids": [1]}, params
         )
         assert (output.ids, output.finished) == expected
+        # The cut off token has none.
+        np.testing.assert_array_equal(output.logprobs, [-1.5, np.nan][: len(output.ids)])
+    for entries in (None, [[-1.5, 6, None]]):
+        wrong = {"output_ids": [5], "meta_info": meta | {"output_token_logprobs": entries}}
+        with pytest.raises(ServerError, match="log probabilities"):
+            fake("m", lambda ids, i, a=wrong: a).client.generate({"input_ids": [1]}, params)
     aborted = {"output_ids": [], "meta_info": {"finish_reason": {"type": "abort"}}}
     with pytest.raises(ServerError, match="gave up"):
         fake("m", lambda ids, i: aborted).client.generate({"input_ids": [1]}, params)
 
 
 def test_measurement_of_a_run(fake, tmp_path):
-    run = record(tmp_path / "run", None)
+    run = record(tmp_path / "run")
     # Two actions in turn, which depend on whether everything is visible.
     server = fake("m", lambda ids, i: finished([len(ids), i % 2, 0], 0))
     arguments = (run, tmp_path / "out", server.client, Tokenizer(), "m", SETTINGS, normalize_answer)
@@ -194,6 +200,21 @@ def test_measurement_of_a_run(fake, tmp_path):
     measure_run(*arguments, draws=4)
     steps = load_steps(tmp_path / "out")
     assert before < len(steps) == 6
+    path = tmp_path / "out" / "a" / "0002.json"
+    step, outputs = json.loads(path.read_text()), load_outputs(path)
+    assert set(outputs) == set(step["conditions"])
+    for name, drawn in outputs.items():
+        assert [len(x) for x in drawn] == step["conditions"][name]["lengths"] == [3] * 4
+        assert [x.tolist()[1:] for x in drawn] == [[i % 2, 0] for i in range(4)]
+    logprobs = load_outputs(path, logprobs=True)
+    assert all(x.tolist() == [0, -0.5, -1] for drawn in logprobs.values() for x in drawn)
+    assert all(request["return_logprob"] for request in server.requests)
+    prompt = len(load_trajectory(run / "a").steps[2].prompt_ids)
+    assert outputs["full"][0][0] == prompt > outputs["kv"][0][0]
+    # With one old response, showing 4 or 11 of them is Full. This is generated and stored once.
+    assert step["outputs"]["depth_4"] == step["outputs"]["depth_11"] == "full"
+    with np.load(path.with_suffix(".npz")) as arrays:
+        assert "depth_4" not in arrays
     sent = len(server.requests)
     measure_run(*arguments, draws=4)
     assert len(server.requests) == sent  # finished steps are not measured again
@@ -205,20 +226,26 @@ def test_measurement_of_a_run(fake, tmp_path):
     report = make_report(steps, resamples=100)
     values = {k: v["estimate"] for k, v in report["main"]["estimates"].items()}
     # The stand-in shows the same number of tokens under Text and Kv, and another in Full.
-    assert values["distance_full_again"] == values["part_cache"] == values[
-        "part_text"
-    ] - 0 == 0 or (values["distance_full_again"] == values["part_cache"] == 0)
+    assert values["distance_full_again"] == values["part_cache"] == values["nu_distance"] == 0
     assert values["distance_kv"] > 0.3
     parts = [values[name] for name in ("part_text", "part_cache", "part_responses")]
     assert sum(parts) == pytest.approx(values["distance_new"])
-    assert values["distance_depth_2"] == 0  # there are no more than two old responses
-    # All responses of these trajectories have the turn of the newest one, so a rolling cache
-    # of one response shows them all.
-    assert values["loss_distance_rolling_1"] == pytest.approx(-values["distance_kv"])
-    assert not {"raw", "E_kv", "nu", "gamma", "epsilon"} & set(values)
+    assert values["distance_depth_4"] == 0  # there are no more than two old responses
+    assert values["loss_distance_rolling_12"] == 0
 
 
-@pytest.mark.parametrize("name", [QWEN3, GPT_OSS])
+def test_some_steps_of_every_task(fake, tmp_path):
+    run = record(tmp_path / "run")  # only the last of three steps has old tool responses
+    server = fake("m", lambda ids, i: finished([len(ids), 0], 0))
+    arguments = (run, tmp_path / "out", server.client, Tokenizer(), "m", SETTINGS, None)
+    measure_run(*arguments, draws=2, steps_per_task=2)
+    measured = {(step["task"], step["step"]) for step in load_steps(tmp_path / "out")}
+    assert measured == {("a", 2), ("b", 2)}
+    with pytest.raises(ValueError, match="steps_per_task"):
+        measure_run(*arguments, draws=2, steps_per_task=1)
+
+
+@pytest.mark.parametrize("name", [QWEN3, TONGYI, GPT_OSS])
 def test_known_answers(fake, tokenizers, name):  # noqa: F811
     """A stand-in that submits the code if it can see it."""
     tokenizer, settings = tokenizers[name], settings_of(name)
@@ -231,9 +258,10 @@ def test_known_answers(fake, tokenizers, name):  # noqa: F811
         found = re.search(table, text)
         code = found.group(1) if found else "unknown"
         call = json.dumps({"code": code})
-        if name == QWEN3:
+        if name != GPT_OSS:
             body = f'{{"name": "submit", "arguments": {call}}}'
-            text = f"Hm.\n</think>\n\n<tool_call>\n{body}\n</tool_call><|im_end|>"
+            opening = "<think>\n" if name == TONGYI else ""
+            text = f"{opening}Hm.\n</think>\n\n<tool_call>\n{body}\n</tool_call><|im_end|>"
         else:
             text = f"<|channel|>commentary to=functions.submit <|constrain|>json<|message|>{call}"
             text += "<|call|>"
@@ -249,7 +277,7 @@ def test_known_answers(fake, tokenizers, name):  # noqa: F811
         return {condition: actions for condition, (actions, _) in sampled.items()}
 
     results = check_known_answers(sample, tokenizer, settings, tasks=2)
-    assert len(results) == 7
+    assert len(results) == 6
     for design, result in results.items():
         for condition, expected in result["expected"].items():
             assert result["right"][condition] == expected, (design, condition)
@@ -261,7 +289,7 @@ def test_from_a_recording_to_the_summary(fake, tokenizers, tmp_path, capsys):  #
     from kv_retention.cli import main
     from kv_retention.trajectories.recording import Recording, write_recording
 
-    run = record(tmp_path / "trajectories" / "any-name", None)
+    run = record(tmp_path / "trajectories" / "any-name")
     write_recording(run, Recording("browsecomp", "Qwen3-x", QWEN3, "hermes-thinking"))
     stop = settings_of(QWEN3).stop_ids[0]
     text = "Hm.\n</think>\n\nExact Answer: {}"
@@ -276,8 +304,11 @@ def test_from_a_recording_to_the_summary(fake, tokenizers, tmp_path, capsys):  #
     assert config["answers"] is True and config["analyses"] == ["depth", "rolling"]
     step = json.loads((out / "a" / "0001.json").read_text())
     assert step["conditions"]["full"]["actions"][0][0] == "answer"
-    with pytest.raises(SystemExit):
-        main(["measure", str(run), str(out), "--analyses", "mixed"])
-    main(["report", str(out)])
-    main(["summary", str(tmp_path)])
+    # The analysis is usually done on another machine than the measurement.
+    moved = (tmp_path / "moved").resolve()
+    moved.mkdir()
+    for part in ("trajectories", "results"):
+        (tmp_path / part).rename(moved / part)
+    main(["report", str(moved / "results" / "any-name")])
+    main(["summary", str(moved)])
     assert "| browsecomp | Qwen3-x | 2 |" in capsys.readouterr().out

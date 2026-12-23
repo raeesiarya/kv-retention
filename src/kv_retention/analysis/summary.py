@@ -7,6 +7,7 @@ Reads the report of every benchmark and model, and writes to data/runs/NAME/summ
     summary.csv   every main estimate, one per line
     summary.md    the main results and the warnings
     parts.*       what brings the action to that of Full
+    restore.*     the error of restoring a cache by causal prefill, by kind of step
     depth.*       the distance to Full as a function of the visible tool responses
 """
 
@@ -16,7 +17,6 @@ import json
 import sys
 from pathlib import Path
 
-from kv_retention.measure.estimators import PARTS
 from kv_retention.trajectories.recording import read_recording
 
 COLUMNS = {
@@ -32,6 +32,11 @@ PART_LABELS = {
     "part_cache": "own messages: cache",
     "part_responses": "old tool responses",
 }
+# Whether the action uses a word that only an old tool response has
+DETAIL_LABELS = {
+    "only in old": "action uses a detail\nonly in old responses",
+    "elsewhere": "all other steps",
+}
 # A validated order for color blindness. The markers tell the models apart without color.
 COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
 MARKERS = "osD^vPX*"
@@ -43,7 +48,7 @@ def load_reports(run: Path) -> list[dict]:
     found = []
     for path in sorted(run.glob("results/*/report.json")):
         config = json.loads((path.parent / "config.json").read_text(encoding="utf-8"))
-        recording = read_recording(Path(config["run"]))
+        recording = read_recording(path.parent / config["run"])
         report = json.loads(path.read_text(encoding="utf-8"))
         found.append({"benchmark": recording.benchmark, "model": recording.label} | report)
     return found
@@ -78,6 +83,17 @@ def make_markdown(reports: list[dict]) -> str:
         cells = [report["benchmark"], report["model"], str(report["main"]["steps"])]
         cells += [_shown(estimates.get(name)) for name in COLUMNS]
         lines.append(f"| {' | '.join(cells)} |")
+    lines += [
+        "",
+        "Causal prefill against exact restore, by whether the action uses a detail that is",
+    ]
+    lines += ["only in old tool responses:", "", "| benchmark | model | detail | steps | error |"]
+    lines += ["| --- | --- | --- | --- | --- |"]
+    for report in reports:
+        for name, value in _restore_errors(report).items():
+            steps = report["breakdowns"]["detail"][name]["steps"]
+            cells = [report["benchmark"], report["model"], name, str(steps), _shown(value)]
+            lines.append(f"| {' | '.join(cells)} |")
     lines += ["", "Intervals are 95 % intervals over trajectories."]
     warnings = [
         f"- {report['benchmark']}, {report['model']}: {warning}"
@@ -139,15 +155,18 @@ def _style(models: list[str], model: str) -> dict:
     return {"color": COLORS[index], "marker": MARKERS[index], "label": model}
 
 
-def plot_parts(reports: list[dict], models: list[str], out: Path) -> None:
-    """An estimate and its interval for every part. A part can be negative, so no bars."""
-    figure, axes = _panels(reports, 3.6, 0.9 + 0.55 * len(PARTS) + 0.2 * len(models))
+def _plot_rows(
+    reports: list[dict], models: list[str], out: Path, rows: dict[str, str], values, axis_label: str
+) -> None:
+    """An estimate and its interval for every row. It can be negative, so no bars. `values`
+    gives the estimates of a report under the keys of `rows`, which holds the labels."""
+    figure, axes = _panels(reports, 3.6, 0.9 + 0.55 * len(rows) + 0.2 * len(models))
     for report in reports:
         axis, model = axes[report["benchmark"]], report["model"]
         offset = (models.index(model) - (len(models) - 1) / 2) * 0.6 / max(len(models), 2)
         label = _style(models, model)
-        for row, part in enumerate(PARTS):
-            value = report["main"]["estimates"].get(part)
+        for row, key in enumerate(rows):
+            value = values(report).get(key)
             if not value or value["estimate"] is None:
                 continue
             if value["interval"]:
@@ -164,10 +183,28 @@ def plot_parts(reports: list[dict], models: list[str], out: Path) -> None:
     for axis in axes.values():
         axis.axvline(0, color=SECONDARY, linewidth=1)
         axis.grid(axis="x", color=GRID, linewidth=0.8)
-        axis.set_yticks(range(len(PARTS)), [PART_LABELS[part] for part in PARTS])
-        axis.set_ylim(len(PARTS) - 0.5, -0.5)
-        axis.set_xlabel("closer to Full", color=SECONDARY)
+        axis.set_yticks(range(len(rows)), list(rows.values()))
+        axis.set_ylim(len(rows) - 0.5, -0.5)
+        axis.set_xlabel(axis_label, color=SECONDARY)
     _save(figure, axes, models, out)
+
+
+def plot_parts(reports: list[dict], models: list[str], out: Path) -> None:
+    def values(report: dict) -> dict:
+        return report["main"]["estimates"]
+
+    _plot_rows(reports, models, out, PART_LABELS, values, "closer to Full")
+
+
+def _restore_errors(report: dict) -> dict[str, dict]:
+    """The error of a restore by causal prefill, for the two kinds of steps."""
+    groups = report["breakdowns"].get("detail", {})
+    return {name: group["estimates"]["nu_distance"] for name, group in groups.items()}
+
+
+def plot_restore(reports: list[dict], models: list[str], out: Path) -> None:
+    label = "distance between Text and Kv"
+    _plot_rows(reports, models, out, DETAIL_LABELS, _restore_errors, label)
 
 
 def _depth_points(estimates: dict) -> dict[str, dict]:
@@ -232,5 +269,6 @@ def main(arguments: list[str] | None = None) -> None:
         print(f"No figures: they can tell {len(COLORS)} models apart, not {len(models)}.")
     else:
         plot_parts(reports, models, out / "parts")
+        plot_restore(reports, models, out / "restore")
         plot_depth(reports, models, out / "depth")
     print(f"Written to {out}")

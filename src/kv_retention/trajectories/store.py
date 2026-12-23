@@ -60,6 +60,34 @@ def write_json(path: Path, value) -> None:
     _write(path, lambda stream: stream.write(json.dumps(value, indent=2).encode()))
 
 
+def save_outputs(step: Path, outputs: dict[str, list]) -> dict[str, str]:
+    """Store all outputs of a measured step next to its JSON file: the token ids, `ids`, and
+    their log probabilities, `logprobs`, of every draw of every condition. Conditions
+    that share their outputs are stored once. Returns the name under which each one is."""
+    names: dict[int, str] = {}
+    stored = {condition: names.setdefault(id(x), condition) for condition, x in outputs.items()}
+    arrays = {}
+    for name in names.values():
+        drawn = outputs[name]
+        arrays[name] = np.array([i for x in drawn for i in x.ids], dtype=np.int32)
+        arrays[f"{name}/logprobs"] = np.array([p for x in drawn for p in x.logprobs], np.float16)
+        arrays[f"{name}/lengths"] = np.array([len(x.ids) for x in drawn], dtype=np.int32)
+    _write(step.with_suffix(".npz"), lambda stream: np.savez_compressed(stream, **arrays))
+    return stored
+
+
+def load_outputs(step: Path, logprobs: bool = False) -> dict[str, list[np.ndarray]]:
+    """The token ids of every output, for every condition of a measured step (its JSON file).
+    With `logprobs`, their log probabilities instead."""
+    kind = "/logprobs" if logprobs else ""
+    stored = json.loads(step.read_text())["outputs"]
+    with np.load(step.with_suffix(".npz")) as arrays:
+        return {
+            condition: np.split(arrays[name + kind], np.cumsum(arrays[f"{name}/lengths"])[:-1])
+            for condition, name in stored.items()
+        }
+
+
 def start_results(out: Path, config: dict) -> None:
     """Results of different settings or versions are not mixed in one directory."""
     out.mkdir(parents=True, exist_ok=True)

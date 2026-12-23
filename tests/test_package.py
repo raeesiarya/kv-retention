@@ -7,7 +7,6 @@ SUBPACKAGES = [
     "benchmarks",
     "trajectories",
     "cache",
-    "generation",
     "actions",
     "measure",
     "calibration",

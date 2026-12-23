@@ -42,7 +42,7 @@ class ChatFormat:
     # Whether a message without text and tool calls is still rendered, as an empty one. It
     # can hold reasoning that the template leaves out.
     empty_messages: bool = False
-    # Whether an output begins inside of the reasoning, which ends at </think>.
+    # Whether an output begins with reasoning, which ends at </think>.
     thinks: bool = False
 
 
@@ -135,6 +135,15 @@ FORMATS = {
     "hermes-thinking": Format(
         start="<|im_start|>",
         prefix="<|im_start|>assistant\n<think>\n",
+        parse=parse_hermes,
+        tool_response="\n<tool_response>\n",
+        empty_messages=True,
+        thinks=True,
+    ),
+    # Tongyi DeepResearch. As Qwen3, but the model opens the reasoning and not the template.
+    "hermes-think-tag": Format(
+        start="<|im_start|>",
+        prefix="<|im_start|>assistant\n",
         parse=parse_hermes,
         tool_response="\n<tool_response>\n",
         empty_messages=True,

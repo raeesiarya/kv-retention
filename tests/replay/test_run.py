@@ -1,19 +1,16 @@
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
 
-from kv_retention.actions.parse import MALFORMED, Action, normalize_answer  # noqa: E402
-from kv_retention.analysis.report import load_steps, make_report  # noqa: E402
+from kv_retention.actions.parse import MALFORMED, Action  # noqa: E402
 from kv_retention.cache.conditions import four_conditions, latest_tool_responses  # noqa: E402
-from kv_retention.cache.restricted import condition_states  # noqa: E402
 from kv_retention.calibration.controls import control_conditions  # noqa: E402
 from kv_retention.calibration.known import RIGHT, as_call, make_task  # noqa: E402
-from kv_retention.measure import transformers as runner  # noqa: E402
-from kv_retention.measure.steps import tool_label, tool_labels  # noqa: E402
-from kv_retention.measure.transformers import measure_run  # noqa: E402
+from kv_retention.measure.steps import chosen_steps, only_in_old, tool_label, tool_labels  # noqa: E402
 from kv_retention.models import Model  # noqa: E402
 from kv_retention.trajectories.partition import Source  # noqa: E402
 from kv_retention.trajectories.store import ModelCall, save_call  # noqa: E402
@@ -22,11 +19,13 @@ from ..trajectories.conftest import (  # noqa: E402, F401
     GPT_OSS,
     QWEN3,
     QWEN_FORMAT,
+    TONGYI,
     settings_of,
     tokenizers,
 )
 from ..trajectories.conftest import QWEN as QWEN_NAME  # noqa: E402
 from .conftest import SOURCE, VOCABULARY, N, O, P, S  # noqa: E402
+from .reference import condition_states  # noqa: E402
 
 SETTINGS = Model(QWEN_FORMAT, stop_ids=(0, 1))
 
@@ -62,7 +61,7 @@ class Tokenizer:
         return " ".join(f"w{i}" for i in ids)
 
 
-def record(run, model):
+def record(run):
     """Two trajectories with three steps, from random tokens."""
     random = np.random.default_rng(1)
     for task in ("a", "b"):
@@ -82,62 +81,42 @@ def record(run, model):
     return run
 
 
-def results(out):
-    files = {p.relative_to(out): json.loads(p.read_text()) for p in out.glob("*/*.json")}
-    for step in files.values():
-        del step["seconds"]
-    return files
+def test_chosen_steps():
+    def task(name, length):
+        """The first two steps have no old tool responses."""
+        sources = [np.array([P, S, O, N] if i > 1 else [P, N]) for i in range(length)]
+        return SimpleNamespace(task_id=name, steps=[SimpleNamespace(source=x) for x in sources])
+
+    long = task("a", 40)
+    assert chosen_steps(long, None, 0) == list(range(40))
+    ten = chosen_steps(long, 10, 0)
+    assert len(set(ten)) == 10 and ten == sorted(ten) and min(ten) > 1
+    assert ten == chosen_steps(long, 10, 0)
+    assert set(chosen_steps(long, 5, 0)) < set(ten)
+    assert ten != chosen_steps(long, 10, 1) and ten != chosen_steps(task("b", 40), 10, 0)
+    assert chosen_steps(task("a", 6), 10, 0) == [2, 3, 4, 5]
+    assert chosen_steps(task("a", 2), 10, 0) == []
 
 
-def test_an_interrupted_or_divided_run_gives_the_same_results(model, tmp_path, monkeypatch):
-    run = record(tmp_path / "run", model)
-    arguments = (model, Tokenizer(), SETTINGS, normalize_answer)
-    measure_run(run, tmp_path / "whole", *arguments, draws=3)
-    whole = results(tmp_path / "whole")
-    assert len(whole) == 6
+@pytest.mark.parametrize("name", [QWEN3, TONGYI, GPT_OSS])
+def test_details_that_only_old_responses_have(tokenizers, name):  # noqa: F811
+    tokenizer = tokenizers[name]
 
-    for shard in ((0, 2), (1, 2)):
-        measure_run(run, tmp_path / "divided", *arguments, draws=3, shard=shard)
-    assert results(tmp_path / "divided") == whole
+    def found(design, code=None, depth=1):
+        task = make_task(design, np.random.default_rng(0), depth=depth)
+        call = as_call(task, tokenizer, settings_of(name))
+        arguments = json.dumps({"code": code or task.code})
+        return only_in_old(call, Action("call", (("submit", arguments),)), tokenizer), task.code
 
-    replay, calls = runner.replay_step, []
-
-    def interrupted(*args, **kwargs):
-        calls.append(kwargs["step"])
-        if len(calls) == 3:
-            raise KeyboardInterrupt
-        return replay(*args, **kwargs)
-
-    monkeypatch.setattr(runner, "replay_step", interrupted)
-    with pytest.raises(KeyboardInterrupt):
-        measure_run(run, tmp_path / "again", *arguments, draws=3)
-    assert len(results(tmp_path / "again")) == 2
-    measure_run(run, tmp_path / "again", *arguments, draws=3)
-    assert len(calls) == 3 + 4  # finished steps are not computed again
-    assert results(tmp_path / "again") == whole
-
-    with pytest.raises(ValueError, match="draws"):
-        measure_run(run, tmp_path / "again", *arguments, draws=4)
-
-    report = make_report(load_steps(tmp_path / "whole"), resamples=100)
-    assert report["all_steps"]["steps"] == 6
-    values = report["main"]["estimates"]
-    assert values["epsilon"]["estimate"] == 0
-    shares = [values[name]["estimate"] for name in ("reflex", "written", "latent", "raw")]
-    assert sum(shares) == pytest.approx(1)
-    for kind in ("first", "lasting"):
-        shares = [v["estimate"] for k, v in values.items() if k.startswith(f"depth_{kind}_")]
-        assert len(shares) == 9 and sum(shares) == pytest.approx(1)
-    assert values["phi_first"]["estimate"] <= values["phi_lasting"]["estimate"]
-    assert {"loss_rolling_12", "gain_near_32", "gain_upper_50"} <= set(values)
-    assert ("gain_full_layers" in values) == (model.config.sliding_window is not None)
-    # At these steps there are no more than two old responses.
-    assert values["E_depth_2"]["estimate"] == 1
-
-    measure_run(run, tmp_path / "states", *arguments, draws=3, analyses=())
-    for path, step in results(tmp_path / "states").items():
-        assert len(step["conditions"]) == 7
-        assert step["conditions"].items() <= whole[path]["conditions"].items()
+    for design in ("raw", "latent"):
+        words, code = found(design)
+        assert words == [code]
+    for design in ("reflex", "written"):
+        assert found(design)[0] == []  # the step sees the code
+    assert found("raw", "no-such-code")[0] == []
+    task = make_task("raw", np.random.default_rng(0))
+    call = as_call(task, tokenizer, settings_of(name))
+    assert only_in_old(call, MALFORMED, tokenizer) == []
 
 
 def test_tool_label():
@@ -154,7 +133,7 @@ def test_tool_label():
     assert tool_label(two) == "bash:ls" and tool_labels(two) == "bash:ls + bash:cat"
 
 
-@pytest.mark.parametrize("name", [QWEN_NAME, QWEN3, GPT_OSS])
+@pytest.mark.parametrize("name", [QWEN_NAME, QWEN3, TONGYI, GPT_OSS])
 def test_known_tasks_have_the_code_where_the_design_says(tokenizers, name):  # noqa: F811
     tokenizer = tokenizers[name]
     expected = {"reflex": {N}, "written": {S, O}, "raw": {O}, "latent": {O}}

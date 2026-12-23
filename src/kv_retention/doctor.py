@@ -46,10 +46,6 @@ def gpu_names() -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()] if works else []
 
 
-def gpu_count() -> int:
-    return len(gpu_names())
-
-
 def _gpu() -> Check:
     names = gpu_names()
     problem = None if names else "no NVIDIA GPU was found (nvidia-smi)"

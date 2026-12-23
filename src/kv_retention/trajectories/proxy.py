@@ -255,7 +255,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="kv-retention proxy", description="Record the model calls of an agent."
     )
-    parser.add_argument("--model", required=True, help="see kv-retention list, or a .yaml file")
+    parser.add_argument("--model", required=True, help="a name in configs/models, or a .yaml file")
     parser.add_argument("--benchmark", required=True, choices=benchmarks())
     parser.add_argument("--tasks", required=True, type=Path, help=".tsv or .jsonl")
     parser.add_argument("--out", required=True, type=Path, help="directory of the trajectories")
@@ -268,7 +268,7 @@ def main(arguments: list[str] | None = None) -> None:
     except ConfigError as error:
         parser.error(str(error))
     recording = Recording(args.benchmark, model.label, model.name, model.format)
-    settings = recording.settings()
+    settings = model.settings()
     write_recording(args.out, recording)
     recorder = Recorder(settings, args.server, args.out, load_tasks(args.tasks))
     log.info("recording to %s, agents connect to http://localhost:%d/v1", args.out, args.port)

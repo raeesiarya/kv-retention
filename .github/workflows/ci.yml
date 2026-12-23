@@ -14,7 +14,7 @@ jobs:
       - run: uv sync
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      # The CPU build of torch, for the tests of the caches and of the generation
+      # The CPU build of torch, for the tests of the caches
       - run: uv pip install torch --index-url https://download.pytorch.org/whl/cpu
       # AKV and its compiler, for the tests of the requests to it
       - run: git submodule update --init third_party/AKV

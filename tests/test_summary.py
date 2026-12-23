@@ -30,8 +30,13 @@ def make_run(root, models, benchmarks=("browsecomp", "swebench"), depths=(1, 2, 
             write_recording(run, Recording(benchmark, model, f"x/{model}", "hermes"))
             out = root / "results" / run.name
             out.mkdir(parents=True)
-            (out / "config.json").write_text(json.dumps({"run": str(run)}))
+            (out / "config.json").write_text(json.dumps({"run": f"../../trajectories/{run.name}"}))
+            detail = {
+                name: main | {"steps": steps, "estimates": {"nu_distance": value(nu)}}
+                for name, steps, nu in (("elsewhere", 80, 0.01), ("only in old", 20, 0.15 + shift))
+            }
             report = {"main": main, "warnings": ["look here"] if m else []}
+            report["breakdowns"] = {"detail": detail}
             (out / "report.json").write_text(json.dumps(report))
     return root
 
@@ -42,11 +47,12 @@ def test_summary(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "| swebench | gpt-oss-20b | 100 | 0.600 [0.550, 0.650] |" in out
     assert "- browsecomp, Qwen3-30B-A3B-Thinking-2507: look here" in out
+    assert "| swebench | gpt-oss-20b | only in old | 20 | 0.180 [0.130, 0.230] |" in out
     with (run / "summary/summary.csv").open() as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 4 * 10
     assert {row["model"] for row in rows} == {"gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507"}
-    for name in ("parts.pdf", "parts.png", "depth.pdf", "depth.png"):
+    for name in ("parts.pdf", "parts.png", "depth.pdf", "depth.png", "restore.pdf"):
         assert (run / "summary" / name).stat().st_size > 1000
 
 

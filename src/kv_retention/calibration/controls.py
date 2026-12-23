@@ -11,11 +11,7 @@ POSITIONS = "text_contiguous"
 
 
 def control_conditions(source: np.ndarray, random: np.random.Generator) -> list[Condition]:
-    """The conditions for (i) identity, (ii) random control and (iv) positions.
-
-    Nesting (iii) follows from the four conditions, and the known states (v) have tasks of
-    their own.
-    """
+    """The conditions for identity, the random control and positions."""
     p, s, o, n = (source == value for value in Source)
     history = p | s | o
     # As many tokens as Kv drops, chosen uniformly from the agent's messages and the old
