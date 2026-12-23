@@ -6,7 +6,7 @@ the reports.
     kv-retention run --models gpt-oss-20b --tasks 5 --name pilot
     kv-retention run --models gpt-oss-20b --tasks 5 --name pilot --dry-run
 
-Everything is written to data/runs/NAME. The same command continues a run that was
+Everything is written to results/NAME. The same command continues a run that was
 interrupted. This file only calls the commands of the single steps, which also work alone.
 """
 
@@ -381,7 +381,7 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
     what("--tasks", type=_tasks, required=True, help="a number per benchmark, or all")
     what("--benchmarks", nargs="+", choices=benchmarks(), default=list(benchmarks()))
     what("--steps", nargs="+", choices=STEPS, default=list(STEPS))
-    what("--name", default="main", help="the directory in DATA_DIR/runs (default: main)")
+    what("--name", default="main", help="the directory in RESULTS_DIR (default: main)")
     what("--dry-run", action="store_true", help="print the commands and run nothing")
     how = parser.add_argument_group("the measurement").add_argument
     how("--analyses", nargs="*", choices=ANALYSES, default=list(ANALYSES))
@@ -394,7 +394,8 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
     where("--workers", type=int, default=8, help="agents at the same time (default: 8)")
     where("--measure-workers", type=positive, default=4, help="steps at the same time (default: 4)")
     where("--context-length", type=int, default=CONTEXT_LENGTH, help="default: %(default)s")
-    where("--data-dir", type=Path, default=paths.DATA, help="default: data/ in the repository")
+    where("--data-dir", type=Path, default=paths.DATA, help="downloads, default: data/")
+    where("--results-dir", type=Path, default=paths.RESULTS, help="default: results/")
     where("--vllm-version", default=VLLM_VERSION, help="default: %(default)s")
     where("--vllm-options", default="", help='such as --vllm-options="--tensor-parallel-size 2"')
     where("--akv-options", default="", help="options of SGLang, in the same way")
@@ -414,6 +415,7 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
     if Path(args.name).name != args.name or args.name in ("", ".", ".."):
         parser.error("--name is the name of a directory")
     args.data_dir = args.data_dir.resolve()
+    args.results_dir = args.results_dir.resolve()
     return args
 
 
@@ -452,7 +454,7 @@ def main(arguments: list[str] | None = None) -> None:
         SystemExit: If the run cannot continue.
     """
     args = parse_arguments(arguments)
-    out = args.data_dir / "runs" / args.name
+    out = args.results_dir / args.name
     runner = Runner(out / "logs", dry=args.dry_run)
     # A closed terminal or a stopped job must stop the servers too.
     for sign in (signal.SIGTERM, signal.SIGHUP):

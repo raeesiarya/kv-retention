@@ -9,15 +9,15 @@
 # from here. The same command continues a run that was interrupted.
 #
 # With --background, as the first argument, the run goes on after the terminal is closed. Its
-# output is in logs/paper_TIME.log. The output of the single programs is in
-# data/runs/NAME/logs, as always.
+# output is in results/paper_TIME.log. The output of the single programs is in
+# results/NAME/logs, as always.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [[ "${1:-}" == --background ]]; then
   shift
-  mkdir -p logs
-  log="logs/paper_$(date +%Y-%m-%d_%H-%M-%S).log"
+  mkdir -p results
+  log="results/paper_$(date +%Y-%m-%d_%H-%M-%S).log"
   # Job control gives the run a process group of its own, which a closed terminal does not stop.
   set -m
   PYTHONUNBUFFERED=1 "$BASH" scripts/paper.sh "$@" </dev/null >"$log" 2>&1 &

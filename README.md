@@ -43,9 +43,18 @@ uv run kv-retention run --models gpt-oss-20b --tasks 5 --name pilot --dry-run  #
 uv run kv-retention run --models gpt-oss-20b --tasks 5 --name pilot
 ```
 
-This starts the servers, runs the agents, measures every step, evaluates the tasks and writes the reports. The same command continues an interrupted run. The results are in `data/runs/pilot`, and `summary/summary.md` is the place to start.
+This starts the servers, runs the agents, measures every step, evaluates the tasks and writes the reports. The same command continues an interrupted run. The results are in `results/pilot`, and `summary/summary.md` is the place to start.
 
 `scripts/paper.sh --tasks N` runs the models and benchmarks of the paper, and with `--background` first it goes on after you log out. A model is a file in `configs/models`, and a benchmark is a file in `src/kv_retention/benchmarks`.
+
+## Copy the results from the GPU machine
+
+Everything that a run writes is in `results/`. On your own computer:
+
+```bash
+cp .env.example .env        # once, then fill in the address of the machine
+scripts/pull_results.sh     # again at any time, it only copies what is new
+```
 
 ## More
 

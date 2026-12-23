@@ -1,7 +1,7 @@
 """Measure all steps of recorded trajectories.
 
     kv-retention serve akv gpt-oss-20b
-    kv-retention measure data/runs/NAME/trajectories/RUN data/runs/NAME/results/RUN
+    kv-retention measure results/NAME/trajectories/RUN results/NAME/results/RUN
 
 An interrupted measurement continues where it stopped. `--analyses` without a value measures
 the four conditions and their controls only.

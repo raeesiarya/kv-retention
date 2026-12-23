@@ -1,8 +1,8 @@
 """Compare all models and benchmarks of a run.
 
-    kv-retention summary data/runs/NAME
+    kv-retention summary results/NAME
 
-Reads the report of every benchmark and model, and writes to data/runs/NAME/summary:
+Reads the report of every benchmark and model, and writes to results/NAME/summary:
 
     summary.csv   every main estimate, one per line
     summary.md    the main results and the warnings
@@ -373,7 +373,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="kv-retention summary", description="Compare all models and benchmarks of a run."
     )
-    parser.add_argument("run", type=Path, help="data/runs/NAME")
+    parser.add_argument("run", type=Path, help="results/NAME")
     args = parser.parse_args(arguments)
     reports = load_reports(args.run)
     if not reports:

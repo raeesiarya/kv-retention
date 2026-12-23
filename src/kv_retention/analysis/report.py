@@ -2,7 +2,7 @@
 
 The results are distances between distributions of the action.
 
-    kv-retention report data/runs/NAME/results/RUN --known data/runs/NAME/known-MODEL.json
+    kv-retention report results/NAME/results/RUN --known results/NAME/known-MODEL.json
 
 Writes report.json and report.csv to the directory of the results. Needs numpy only.
 """

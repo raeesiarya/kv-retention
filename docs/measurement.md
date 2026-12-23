@@ -14,8 +14,8 @@ The result compares the distributions of the action under these conditions, from
 ```bash
 uv run kv-retention serve akv gpt-oss-20b
 uv run kv-retention known gpt-oss-20b known.json
-uv run kv-retention measure data/runs/NAME/trajectories/RUN data/runs/NAME/results/RUN
-uv run kv-retention report data/runs/NAME/results/RUN --known known.json
+uv run kv-retention measure results/NAME/trajectories/RUN results/NAME/results/RUN
+uv run kv-retention report results/NAME/results/RUN --known known.json
 ```
 
 The server runs the unmodified code of AKV. A request holds the recorded token ids and a program that says when tokens are dropped, compiled by AKV's own compiler. No chat template is rendered again. `measure` stores one file per step and continues where it stopped.

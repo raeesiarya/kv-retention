@@ -27,7 +27,7 @@ src/kv_retention/
   analysis/       reports, summary and figures
 tests/            one directory per directory of src/kv_retention, with the shared code on top
 configs/models/   one file per model
-scripts/          the runs of the paper
+scripts/          the runs of the paper, copying the results
 third_party/      external repositories, pinned as git submodules
 ```
 

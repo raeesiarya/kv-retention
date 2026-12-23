@@ -178,7 +178,7 @@ def world(tmp_path, monkeypatch):
         def __init__(self):
             """Collect what the tests need."""
             self.write, self.ports = write, ports
-            self.out = tmp_path / "data/runs/pilot"
+            self.out = tmp_path / "results/pilot"
 
         def start(self, *arguments):
             """Start a run.
@@ -191,6 +191,7 @@ def world(tmp_path, monkeypatch):
             """
             events.write_text("")
             options = [*SMALL, "--data-dir", str(tmp_path / "data")]
+            options += ["--results-dir", str(tmp_path / "results")]
             options += [f"--{name}-port={port}" for name, port in ports.items()]
             # What the proxy would record. The outcomes are attached to it.
             call = ModelCall(0, 0.0, 1.0, {}, {}, {})
@@ -332,6 +333,7 @@ def test_a_dry_run(monkeypatch, capsys, tmp_path):
     names = ["gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507", "Tongyi-DeepResearch-30B-A3B"]
     models = ["--models", *names]
     options = [*models, "--tasks", "50", "--workers", "2", "--data-dir", str(tmp_path)]
+    options += ["--results-dir", str(tmp_path / "results")]
     run.main(
         [
             *options,
@@ -370,9 +372,10 @@ def test_a_benchmark_without_an_evaluation(monkeypatch, tmp_path):
     """
     monkeypatch.setattr(signal, "signal", lambda *_: None)
     options = ["--models", "gpt-oss-20b", "--tasks", "5", "--data-dir", str(tmp_path)]
+    options += ["--results-dir", str(tmp_path / "results")]
     options += ["--benchmarks", "browsecomp", "--steps", "evaluate"]
     run.main(options)
-    assert (tmp_path / "runs/main/done/evaluate-browsecomp-gpt-oss-20b").exists() is False
+    assert (tmp_path / "results/main/done/evaluate-browsecomp-gpt-oss-20b").exists() is False
 
 
 def test_arguments():

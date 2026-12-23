@@ -1,6 +1,6 @@
 """Summarize a recorded run and report what is wrong with it.
 
-    kv-retention check data/runs/NAME/trajectories/RUN
+    kv-retention check results/NAME/trajectories/RUN
 
 Exits with status 1 if a trajectory cannot be used for the measurement.
 """

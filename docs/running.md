@@ -15,7 +15,7 @@ For every model, `run` does these steps. `--steps` chooses some of them.
 ## Results
 
 ```
-data/runs/NAME/
+results/NAME/
   summary/        summary.md, summary.csv and the figures, over all models and benchmarks
   results/        one directory per benchmark and model: report.json, report.csv, one file per step
   trajectories/   the recorded model calls
@@ -36,7 +36,7 @@ If a server stops, the whole run stops, and so do all programs that it started. 
 Every generated output is kept as token ids with their log probabilities, in a `.npz` file next to the JSON file of its step, so other analyses need no GPU. `load_outputs(path)` in `kv_retention.trajectories.store` reads them, for the path of the JSON file:
 
 ```python
-path = Path("data/runs/NAME/results/RUN/TASK/0007.json")
+path = Path("results/NAME/results/RUN/TASK/0007.json")
 outputs = load_outputs(path)
 print(tokenizer.decode(outputs["kv"][0]))  # the first of the 16 draws under Kv
 logprobs = load_outputs(path, logprobs=True)  # the same shape
@@ -50,5 +50,5 @@ The log probabilities are those of the condition that generated the output, with
 
 - Several GPUs: `--vllm-options="--tensor-parallel-size 2" --akv-options="--tp-size 2"`
 - A GPU that is not busy during the measurement: a higher `--measure-workers`. It does not change the results, and can differ between two starts of the same run.
-- Another disk: `--data-dir /big/disk`
+- Another disk: `--data-dir /big/disk` for the downloads, `--results-dir` for the results
 - Ports in use: `--vllm-port`, `--akv-port`, `--proxy-port`, `--search-port`
