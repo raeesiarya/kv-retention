@@ -12,7 +12,7 @@ import logging
 from pathlib import Path
 
 from kv_retention.measure import akv
-from kv_retention.measure.steps import ANALYSES
+from kv_retention.measure.steps import ANALYSES, positive
 from kv_retention.models import load_tokenizer
 from kv_retention.serving.akv import Akv
 from kv_retention.serving.serve import CONTEXT_LENGTH
@@ -27,7 +27,8 @@ def main(arguments: list[str] | None = None) -> None:
     add("run", type=Path, help="directory of the trajectories")
     add("out", type=Path, help="directory for the results")
     add("--draws", type=int, default=16, help="per condition")
-    add("--seed", type=int, default=0, help="of the random control")
+    add("--seed", type=int, default=0, help="of the random control and the chosen steps")
+    add("--steps-per-task", type=positive, help="random steps of every task (default: all)")
     add("--max-tokens", type=int, default=10_000, help="of one output")
     add("--context-length", type=int, default=CONTEXT_LENGTH)
     add("--analyses", nargs="*", choices=ANALYSES, default=list(ANALYSES))
@@ -51,4 +52,5 @@ def main(arguments: list[str] | None = None) -> None:
         context_limit=args.context_length,
         analyses=tuple(args.analyses),
         workers=args.workers,
+        steps_per_task=args.steps_per_task,
     )

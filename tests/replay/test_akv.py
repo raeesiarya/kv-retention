@@ -205,8 +205,19 @@ def test_measurement_of_a_run(fake, tmp_path):
     assert values["distance_kv"] > 0.3
     parts = [values[name] for name in ("part_text", "part_cache", "part_responses")]
     assert sum(parts) == pytest.approx(values["distance_new"])
-    assert values["distance_depth_2"] == 0  # there are no more than two old responses
+    assert values["distance_depth_4"] == 0  # there are no more than two old responses
     assert values["loss_distance_rolling_12"] == 0
+
+
+def test_some_steps_of_every_task(fake, tmp_path):
+    run = record(tmp_path / "run")  # only the last of three steps has old tool responses
+    server = fake("m", lambda ids, i: finished([len(ids), 0], 0))
+    arguments = (run, tmp_path / "out", server.client, Tokenizer(), "m", SETTINGS, None)
+    measure_run(*arguments, draws=2, steps_per_task=2)
+    measured = {(step["task"], step["step"]) for step in load_steps(tmp_path / "out")}
+    assert measured == {("a", 2), ("b", 2)}
+    with pytest.raises(ValueError, match="steps_per_task"):
+        measure_run(*arguments, draws=2, steps_per_task=1)
 
 
 @pytest.mark.parametrize("name", [QWEN3, GPT_OSS])
@@ -240,7 +251,7 @@ def test_known_answers(fake, tokenizers, name):  # noqa: F811
         return {condition: actions for condition, (actions, _) in sampled.items()}
 
     results = check_known_answers(sample, tokenizer, settings, tasks=2)
-    assert len(results) == 7
+    assert len(results) == 6
     for design, result in results.items():
         for condition, expected in result["expected"].items():
             assert result["right"][condition] == expected, (design, condition)

@@ -20,6 +20,7 @@ from kv_retention.cache.conditions import Condition
 from kv_retention.measure.steps import (
     ANALYSES,
     Answers,
+    chosen_steps,
     control_random,
     describe_step,
     output_limit,
@@ -93,6 +94,7 @@ def measure_run(
     context_limit: int = 131_072,
     analyses: tuple[str, ...] = ANALYSES,
     workers: int = 4,
+    steps_per_task: int | None = None,
 ) -> None:
     """`workers` steps are measured at the same time. The server batches their requests."""
     if draws < 2:
@@ -106,10 +108,11 @@ def measure_run(
         "system": "akv",
         "answers": answers is not None,
         "draws": draws,
-        "seed": seed,  # of the random control. The server draws its own noise.
+        "seed": seed,  # of the control and the chosen steps. The server draws its own noise.
         "max_tokens": max_tokens,
         "context_limit": context_limit,
         "analyses": sorted(analyses),
+        "steps_per_task": steps_per_task,
         "versions": {"akv": _akv_version(), "python": platform.python_version()},
     }
     start_results(out, config)
@@ -147,7 +150,7 @@ def measure_run(
         waiting = []
         for directory in trajectory_directories(run):
             trajectory = load_trajectory(directory)
-            for index in range(len(trajectory.steps)):
+            for index in chosen_steps(trajectory, steps_per_task, seed):
                 path = out / directory.name / f"{index:04d}.json"
                 if not path.exists():
                     waiting.append(pool.submit(measure, trajectory, index, path))

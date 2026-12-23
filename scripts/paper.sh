@@ -6,4 +6,5 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 exec uv run --extra gpu kv-retention run --name paper \
-  --models gpt-oss-20b Qwen3-30B-A3B-Thinking-2507 --benchmarks swebench browsecomp "$@"
+  --models gpt-oss-20b Qwen3-30B-A3B-Thinking-2507 --benchmarks swebench browsecomp \
+  --steps-per-task 10 "$@"

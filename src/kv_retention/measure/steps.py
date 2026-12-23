@@ -67,6 +67,25 @@ def step_conditions(call: ModelCall, random, analyses) -> list[Condition]:
     return conditions
 
 
+def positive(value: str) -> int:
+    """The type of an option."""
+    if int(value) < 1:
+        raise ValueError
+    return int(value)
+
+
+def chosen_steps(trajectory: Trajectory, count: int | None, seed: int) -> list[int]:
+    """Which steps of a task are measured: all, or `count` random ones that have old tool
+    responses, since the others say nothing about them. A larger count adds steps to those of
+    a smaller one."""
+    if count is None:
+        return list(range(len(trajectory.steps)))
+    useful = [i for i, c in enumerate(trajectory.steps) if (c.source == Source.OLD_TOOL).any()]
+    digest = hashlib.sha256(f"steps/{seed}/{trajectory.task_id}".encode()).digest()
+    random = np.random.default_rng(int.from_bytes(digest[:16], "big"))
+    return sorted(int(i) for i in random.permutation(useful)[:count])
+
+
 def control_random(seed: int, name: str) -> np.random.Generator:
     """The source of the random control of one step."""
     digest = hashlib.sha256(f"control/{seed}/{name}".encode()).digest()

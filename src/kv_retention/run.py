@@ -21,7 +21,7 @@ from kv_retention import doctor, paths
 from kv_retention.analysis.report import WARN_KNOWN, WARN_SOLVED
 from kv_retention.benchmarks import benchmarks
 from kv_retention.benchmarks.base import Benchmark, Job
-from kv_retention.measure.steps import ANALYSES
+from kv_retention.measure.steps import ANALYSES, positive
 from kv_retention.models import ConfigError, ModelConfig, find_config
 from kv_retention.processes import RunError, Runner, own_command
 from kv_retention.serving.serve import CONTEXT_LENGTH, PORTS, VLLM_VERSION
@@ -30,7 +30,15 @@ from kv_retention.trajectories.store import start_results, write_json
 
 STEPS = doctor.STEPS
 # Results with other values of these are not mixed in one directory.
-SETTINGS = ("tasks", "draws", "analyses", "seed", "max_tokens", "context_length")
+SETTINGS = (
+    "tasks",
+    "steps_per_task",
+    "draws",
+    "analyses",
+    "seed",
+    "max_tokens",
+    "context_length",
+)
 
 
 def check_known(known: dict) -> list[str]:
@@ -167,6 +175,8 @@ class Experiment:
         arguments += ["--server", f"http://localhost:{self.args.akv_port}"]
         for option in ("draws", "seed", "max_tokens", "context_length"):
             arguments += [f"--{option.replace('_', '-')}", getattr(self.args, option)]
+        if self.args.steps_per_task:
+            arguments += ["--steps-per-task", self.args.steps_per_task]
         arguments += ["--analyses", *self.args.analyses]
         self.runner.run(f"measure-{name}", own_command("measure", *arguments))
         self._finish(f"measure-{name}")
@@ -233,7 +243,8 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
     how = parser.add_argument_group("the measurement").add_argument
     how("--analyses", nargs="*", choices=ANALYSES, default=list(ANALYSES))
     how("--draws", type=int, default=16, help="per condition (default: 16)")
-    how("--seed", type=int, default=0, help="of the random control and the known tasks")
+    how("--steps-per-task", type=positive, help="random steps of every task (default: all)")
+    how("--seed", type=int, default=0, help="of everything that is chosen at random")
     how("--max-tokens", type=int, default=10_000, help="of one output (default: 10000)")
     how("--ignore-known", action="store_true", help="go on even if the known tasks fail")
     where = parser.add_argument_group("the machine").add_argument

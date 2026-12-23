@@ -60,7 +60,7 @@ def four_conditions(source: np.ndarray) -> list[Condition]:
 
 
 # Numbers of visible old tool responses. The policy of Cache Engineering shows 11 of them.
-DEPTHS = (1, 2, 4, 8, 11, 16, 32)
+DEPTHS = (1, 4, 11)
 # Tool responses that a rolling cache keeps, with the newest one: the policy of Cache
 # Engineering. Its loss is measured against depth 11, which shows the same tokens.
 ROLLING = (12,)

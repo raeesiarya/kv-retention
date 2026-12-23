@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -9,7 +10,7 @@ from kv_retention.actions.parse import MALFORMED, Action  # noqa: E402
 from kv_retention.cache.conditions import four_conditions, latest_tool_responses  # noqa: E402
 from kv_retention.calibration.controls import control_conditions  # noqa: E402
 from kv_retention.calibration.known import RIGHT, as_call, make_task  # noqa: E402
-from kv_retention.measure.steps import tool_label, tool_labels  # noqa: E402
+from kv_retention.measure.steps import chosen_steps, tool_label, tool_labels  # noqa: E402
 from kv_retention.models import Model  # noqa: E402
 from kv_retention.trajectories.partition import Source  # noqa: E402
 from kv_retention.trajectories.store import ModelCall, save_call  # noqa: E402
@@ -77,6 +78,23 @@ def record(run):
             old = np.full(6, O) if index else np.empty(0)
             source = np.concatenate([source, old, np.full(3, S)])
     return run
+
+
+def test_chosen_steps():
+    def task(name, length):
+        """The first two steps have no old tool responses."""
+        sources = [np.array([P, S, O, N] if i > 1 else [P, N]) for i in range(length)]
+        return SimpleNamespace(task_id=name, steps=[SimpleNamespace(source=x) for x in sources])
+
+    long = task("a", 40)
+    assert chosen_steps(long, None, 0) == list(range(40))
+    ten = chosen_steps(long, 10, 0)
+    assert len(set(ten)) == 10 and ten == sorted(ten) and min(ten) > 1
+    assert ten == chosen_steps(long, 10, 0)
+    assert set(chosen_steps(long, 5, 0)) < set(ten)
+    assert ten != chosen_steps(long, 10, 1) and ten != chosen_steps(task("b", 40), 10, 0)
+    assert chosen_steps(task("a", 6), 10, 0) == [2, 3, 4, 5]
+    assert chosen_steps(task("a", 2), 10, 0) == []
 
 
 def test_tool_label():

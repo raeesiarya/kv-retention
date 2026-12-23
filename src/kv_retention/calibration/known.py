@@ -39,7 +39,7 @@ from kv_retention.serving.akv import Akv
 from kv_retention.trajectories.partition import harness_messages, partition
 from kv_retention.trajectories.store import ModelCall, write_json
 
-KNOWN_DEPTHS = (1, 2, 4)
+KNOWN_DEPTHS = (1, 4)  # some of DEPTHS
 # The conditions under which the right answer is possible. The latent task is not decided.
 RIGHT = {
     "reflex": {"new": True, "text": True, "kv": True, "full": True},

@@ -23,7 +23,7 @@ The server runs the unmodified code of AKV. A request holds the recorded token i
 ## Conditions
 
 - `Text` drops every old tool response as soon as it is processed, so that no later token attends to it. `Kv` drops them right before the newest tool response. Positions are kept.
-- `depth_k` is `Kv` with the latest `k` old tool responses visible, for `k` = 1, 2, 4, 8, 11, 16 and 32.
+- `depth_k` is `Kv` with the latest `k` old tool responses visible, for `k` = 1, 4 and 11.
 - `rolling_12` drops responses while the trajectory proceeds, as Cache Engineering does. As in its code, `k` counts the newest response, so it shows 11 old ones.
 - All responses to one turn of the agent count as one, also as in its code.
 - `--analyses` without a value leaves out depth and the rolling cache, and `--analyses depth` selects one of them. Conditions that are the same computation at a step are measured once.
@@ -46,6 +46,7 @@ The server runs the unmodified code of AKV. A request holds the recorded token i
 - `distance_depth_k` and `restored_k` give the distance as a function of the restored tokens. `loss_distance_rolling_12` is what the rolling cache loses against `depth_11`, which shows the same tokens without earlier drops.
 - `pi_old` is the share of the context that old tool responses hold.
 - The main results are over the steps with old tool responses. At the other steps `Text`, `Kv` and `Full` are the same computation. Results over all steps are reported next to them.
+- `--steps-per-task` measures that many random steps with old tool responses in every task. All tasks then count about the same, whereas a long one counts more if all steps are measured.
 - Intervals are 95 % percentile intervals of a bootstrap over trajectories.
 
 ## Calibration
