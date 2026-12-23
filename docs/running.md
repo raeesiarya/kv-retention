@@ -33,12 +33,16 @@ If a server stops, the whole run stops, and so do all programs that it started. 
 
 ## The outputs
 
-Every generated output is kept as token ids, in a `.npz` file next to the JSON file of its step, so other analyses need no GPU. `load_outputs(path)` in `kv_retention.trajectories.store` reads them, for the path of the JSON file:
+Every generated output is kept as token ids with their log probabilities, in a `.npz` file next to the JSON file of its step, so other analyses need no GPU. `load_outputs(path)` in `kv_retention.trajectories.store` reads them, for the path of the JSON file:
 
 ```python
-outputs = load_outputs(Path("data/runs/NAME/results/RUN/TASK/0007.json"))
+path = Path("data/runs/NAME/results/RUN/TASK/0007.json")
+outputs = load_outputs(path)
 print(tokenizer.decode(outputs["kv"][0]))  # the first of the 16 draws under Kv
+logprobs = load_outputs(path, logprobs=True)  # the same shape
 ```
+
+The log probabilities are those of the condition that generated the output, with the temperature and before `top_k` and `top_p`.
 
 ## The machine
 

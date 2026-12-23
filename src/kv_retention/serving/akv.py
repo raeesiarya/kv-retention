@@ -139,6 +139,8 @@ class ServerError(RuntimeError):
 class Output:
     ids: list[int]
     finished: bool  # it ended by itself and not at the token limit
+    # Of every token, with the temperature and before top_k, top_p and min_p
+    logprobs: list[float]
 
 
 class Akv:
@@ -152,7 +154,8 @@ class Akv:
 
     def generate(self, request: dict, params: dict) -> list[Output]:
         """`n` independent outputs."""
-        answers = self._call("/generate", request | {"sampling_params": params})
+        body = request | {"sampling_params": params, "return_logprob": True}
+        answers = self._call("/generate", body)
         answers = answers if isinstance(answers, list) else [answers]
         if len(answers) != params["n"]:
             raise ServerError(f"{len(answers)} outputs instead of {params['n']}")
@@ -164,9 +167,15 @@ class Akv:
         if reason["type"] not in ("stop", "length"):
             raise ServerError(f"the server gave up: {reason}")
         ids = list(answer["output_ids"])
+        # Each entry has the log probability, the token and its text.
+        entries = answer["meta_info"].get("output_token_logprobs")
+        if entries is None or [entry[1] for entry in entries[: len(ids)]] != ids:
+            raise ServerError("the log probabilities do not belong to the output")
+        logprobs = [float(entry[0]) for entry in entries]
         if reason["type"] == "stop" and (not ids or ids[-1] not in stop_ids):
             ids.append(int(reason["matched"]))  # versions that cut it off
-        return Output(ids, reason["type"] == "stop")
+        logprobs = (logprobs + [float("nan")])[: len(ids)]
+        return Output(ids, reason["type"] == "stop", logprobs)
 
     def _call(self, path: str, body: dict | None = None) -> dict:
         data = None if body is None else json.dumps(body).encode()

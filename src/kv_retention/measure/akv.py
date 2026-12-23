@@ -33,6 +33,7 @@ from kv_retention.serving.akv import (
     NEVER,
     SOURCE,
     Akv,
+    Output,
     compile_program,
     make_request,
     sampling_params,
@@ -59,12 +60,12 @@ def sample_step(
     draws: int,
     answers: Answers,
     max_tokens: int,
-) -> dict[str, tuple[list[Action], list[list[int]]]]:
-    """The actions and the token ids of `draws` outputs per condition. Conditions that are the
+) -> dict[str, tuple[list[Action], list[Output]]]:
+    """The actions and the outputs of `draws` draws per condition. Conditions that are the
     same computation at this step share their outputs."""
     newest = call.source == Source.NEW_TOOL
     params = sampling_params(call.sampling, settings.stop_ids, max_tokens, draws)
-    done: dict[tuple, tuple[list[Action], list[list[int]]]] = {}
+    done: dict[tuple, tuple[list[Action], list[Output]]] = {}
     for condition in conditions:
         if condition.key in done:
             continue
@@ -73,7 +74,7 @@ def sample_step(
             parse_action(tokenizer.decode(o.ids), o.finished, settings.chat_format, answers)
             for o in outputs
         ]
-        done[condition.key] = actions, [o.ids for o in outputs]
+        done[condition.key] = actions, outputs
     return {condition.name: done[condition.key] for condition in conditions}
 
 
@@ -142,12 +143,12 @@ def measure_run(
             condition: {
                 "tools": [tool_labels(action) for action in actions],
                 "actions": [[action.kind, *action.content] for action in actions],
-                "lengths": [len(x) for x in ids],
+                "lengths": [len(x.ids) for x in outputs],
             }
-            for condition, (actions, ids) in sampled.items()
+            for condition, (actions, outputs) in sampled.items()
         }
         path.parent.mkdir(exist_ok=True)
-        step["outputs"] = save_outputs(path, {name: ids for name, (_, ids) in sampled.items()})
+        step["outputs"] = save_outputs(path, {name: x for name, (_, x) in sampled.items()})
         write_json(path, step)  # written last: a step exists once its JSON file does
 
     with ThreadPoolExecutor(workers) as pool:

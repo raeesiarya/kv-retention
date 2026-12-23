@@ -146,7 +146,9 @@ class FakeAkv:
 
 
 def finished(ids, matched):
-    return {"output_ids": ids, "meta_info": {"finish_reason": {"type": "stop", "matched": matched}}}
+    meta = {"finish_reason": {"type": "stop", "matched": matched}}
+    meta["output_token_logprobs"] = [[-0.5 * i, token, None] for i, token in enumerate(ids)]
+    return {"output_ids": ids, "meta_info": meta}
 
 
 @pytest.fixture
@@ -169,11 +171,18 @@ def test_outputs(fake):
         ({"type": "stop", "matched": 0}, ([5, 0], True)),
         ({"type": "length", "length": 2}, ([5], False)),
     ):
-        answer = {"output_ids": [5], "meta_info": {"finish_reason": reason}}
+        meta = {"finish_reason": reason, "output_token_logprobs": [[-1.5, 5, None]]}
+        answer = {"output_ids": [5], "meta_info": meta}
         (output,) = fake("m", lambda ids, i, a=answer: a).client.generate(
             {"input_ids": [1]}, params
         )
         assert (output.ids, output.finished) == expected
+        # The cut off token has none.
+        np.testing.assert_array_equal(output.logprobs, [-1.5, np.nan][: len(output.ids)])
+    for entries in (None, [[-1.5, 6, None]]):
+        wrong = {"output_ids": [5], "meta_info": meta | {"output_token_logprobs": entries}}
+        with pytest.raises(ServerError, match="log probabilities"):
+            fake("m", lambda ids, i, a=wrong: a).client.generate({"input_ids": [1]}, params)
     aborted = {"output_ids": [], "meta_info": {"finish_reason": {"type": "abort"}}}
     with pytest.raises(ServerError, match="gave up"):
         fake("m", lambda ids, i: aborted).client.generate({"input_ids": [1]}, params)
@@ -197,6 +206,9 @@ def test_measurement_of_a_run(fake, tmp_path):
     for name, drawn in outputs.items():
         assert [len(x) for x in drawn] == step["conditions"][name]["lengths"] == [3] * 4
         assert [x.tolist()[1:] for x in drawn] == [[i % 2, 0] for i in range(4)]
+    logprobs = load_outputs(path, logprobs=True)
+    assert all(x.tolist() == [0, -0.5, -1] for drawn in logprobs.values() for x in drawn)
+    assert all(request["return_logprob"] for request in server.requests)
     prompt = len(load_trajectory(run / "a").steps[2].prompt_ids)
     assert outputs["full"][0][0] == prompt > outputs["kv"][0][0]
     # With one old response, showing 4 or 11 of them is Full. This is generated and stored once.
