@@ -6,7 +6,3 @@
 	path = third_party/BrowseComp-Plus
 	url = https://github.com/texttron/BrowseComp-Plus.git
 	shallow = true
-[submodule "third_party/ThunderAgent"]
-	path = third_party/ThunderAgent
-	url = https://github.com/ThunderAgent-org/ThunderAgent.git
-	shallow = true
