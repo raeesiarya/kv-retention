@@ -1,0 +1,236 @@
+"""Compare all models and benchmarks of a run.
+
+    kv-retention summary data/runs/NAME
+
+Reads the report of every benchmark and model, and writes to data/runs/NAME/summary:
+
+    summary.csv   every main estimate, one per line
+    summary.md    the main results and the warnings
+    parts.*       what brings the action to that of Full
+    depth.*       the distance to Full as a function of the visible tool responses
+"""
+
+import argparse
+import csv
+import json
+import sys
+from pathlib import Path
+
+from kv_retention.measure.estimators import PARTS
+from kv_retention.trajectories.recording import read_recording
+
+COLUMNS = {
+    "self_full": "Full agrees with itself",
+    "distance_new": "distance of New",
+    "part_text": "from the text",
+    "part_cache": "from the cache",
+    "part_responses": "from the responses",
+    "nu_distance": "causal prefill against exact restore",
+}
+PART_LABELS = {
+    "part_text": "own messages: text",
+    "part_cache": "own messages: cache",
+    "part_responses": "old tool responses",
+}
+# A validated order for color blindness. The markers tell the models apart without color.
+COLORS = ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647")
+MARKERS = "osD^vPX*"
+INK, SECONDARY, GRID = "#191919", "#666666", "#e4e4e4"
+
+
+def load_reports(run: Path) -> list[dict]:
+    """The reports with their benchmark and model, in the order of the names."""
+    found = []
+    for path in sorted(run.glob("results/*/report.json")):
+        config = json.loads((path.parent / "config.json").read_text(encoding="utf-8"))
+        recording = read_recording(Path(config["run"]))
+        report = json.loads(path.read_text(encoding="utf-8"))
+        found.append({"benchmark": recording.benchmark, "model": recording.label} | report)
+    return found
+
+
+def write_csv(reports: list[dict], path: Path) -> None:
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        columns = "benchmark model steps trajectories quantity estimate lower upper"
+        writer.writerow(columns.split())
+        for report in reports:
+            main = report["main"]
+            row = [report["benchmark"], report["model"], main["steps"], main["trajectories"]]
+            for quantity, value in main["estimates"].items():
+                writer.writerow([*row, quantity, value["estimate"], *(value["interval"] or "  ")])
+
+
+def _shown(value: dict | None) -> str:
+    if not value or value["estimate"] is None:
+        return "–"
+    if value["interval"] is None:
+        return f"{value['estimate']:.3f}"
+    lower, upper = value["interval"]
+    return f"{value['estimate']:.3f} [{lower:.3f}, {upper:.3f}]"
+
+
+def make_markdown(reports: list[dict]) -> str:
+    header = ["benchmark", "model", "steps", *COLUMNS.values()]
+    lines = [f"| {' | '.join(header)} |", f"|{' --- |' * len(header)}"]
+    for report in reports:
+        estimates = report["main"]["estimates"]
+        cells = [report["benchmark"], report["model"], str(report["main"]["steps"])]
+        cells += [_shown(estimates.get(name)) for name in COLUMNS]
+        lines.append(f"| {' | '.join(cells)} |")
+    lines += ["", "Intervals are 95 % intervals over trajectories."]
+    warnings = [
+        f"- {report['benchmark']}, {report['model']}: {warning}"
+        for report in reports
+        for warning in report["warnings"]
+    ]
+    if warnings:
+        lines += ["", "Warnings:", "", *warnings]
+    return "\n".join(lines) + "\n"
+
+
+def _panels(reports: list[dict], width: float, height: float):
+    import matplotlib
+
+    matplotlib.use("Agg")
+    from matplotlib import pyplot
+
+    pyplot.rcParams.update({"font.size": 9, "pdf.fonttype": 42, "text.color": INK})
+    benchmarks = sorted({report["benchmark"] for report in reports})
+    figure, axes = pyplot.subplots(
+        1,
+        len(benchmarks),
+        figsize=(width * len(benchmarks), height),
+        sharey=True,
+        squeeze=False,
+        layout="constrained",
+    )
+    for axis, benchmark in zip(axes[0], benchmarks, strict=True):
+        axis.set_title(benchmark, loc="left", color=INK, fontsize=10)
+        axis.tick_params(colors=SECONDARY, length=0)
+        axis.spines[:].set_visible(False)
+        axis.set_axisbelow(True)
+    return figure, dict(zip(benchmarks, axes[0], strict=True))
+
+
+def _save(figure, axes: dict, models: list[str], out: Path) -> None:
+    from matplotlib import pyplot
+
+    handles = {}
+    for axis in axes.values():
+        found = zip(*axis.get_legend_handles_labels(), strict=True)
+        handles |= {label: handle for handle, label in found}
+    shown = [model for model in models if model in handles]
+    if len(models) > 1:
+        figure.legend(
+            [handles[model] for model in shown],
+            shown,
+            loc="outside upper left",
+            ncols=2,
+            frameon=False,
+        )
+    for suffix in ("pdf", "png"):
+        figure.savefig(out.with_suffix(f".{suffix}"), dpi=200)
+    pyplot.close(figure)
+
+
+def _style(models: list[str], model: str) -> dict:
+    index = models.index(model)
+    return {"color": COLORS[index], "marker": MARKERS[index], "label": model}
+
+
+def plot_parts(reports: list[dict], models: list[str], out: Path) -> None:
+    """An estimate and its interval for every part. A part can be negative, so no bars."""
+    figure, axes = _panels(reports, 3.6, 0.9 + 0.55 * len(PARTS) + 0.2 * len(models))
+    for report in reports:
+        axis, model = axes[report["benchmark"]], report["model"]
+        offset = (models.index(model) - (len(models) - 1) / 2) * 0.6 / max(len(models), 2)
+        label = _style(models, model)
+        for row, part in enumerate(PARTS):
+            value = report["main"]["estimates"].get(part)
+            if not value or value["estimate"] is None:
+                continue
+            if value["interval"]:
+                axis.plot(value["interval"], [row + offset] * 2, color=label["color"], linewidth=2)
+            axis.plot(
+                value["estimate"],
+                row + offset,
+                linestyle="none",
+                markersize=7,
+                markeredgecolor="white",
+                markeredgewidth=1,
+                **label,
+            )
+    for axis in axes.values():
+        axis.axvline(0, color=SECONDARY, linewidth=1)
+        axis.grid(axis="x", color=GRID, linewidth=0.8)
+        axis.set_yticks(range(len(PARTS)), [PART_LABELS[part] for part in PARTS])
+        axis.set_ylim(len(PARTS) - 0.5, -0.5)
+        axis.set_xlabel("closer to Full", color=SECONDARY)
+    _save(figure, axes, models, out)
+
+
+def _depth_points(estimates: dict) -> dict[str, dict]:
+    points = {"0": estimates.get("distance_kv")}
+    names = [name for name in estimates if name.startswith("distance_depth_")]
+    for name in sorted(names, key=lambda name: int(name.rsplit("_", 1)[1])):
+        points[name.rsplit("_", 1)[1]] = estimates[name]
+    return {k: value for k, value in points.items() if value and value["estimate"] is not None}
+
+
+def plot_depth(reports: list[dict], models: list[str], out: Path) -> bool:
+    """Whether depth was measured, so that there is something to show."""
+    curves = [(report, _depth_points(report["main"]["estimates"])) for report in reports]
+    curves = [(report, points) for report, points in curves if len(points) > 1]
+    if not curves:
+        return False
+    ticks = sorted({k for _, points in curves for k in points}, key=int)
+    figure, axes = _panels([report for report, _ in curves], 3.6, 2.9)
+    for report, points in curves:
+        axis, style = axes[report["benchmark"]], _style(models, report["model"])
+        x = [ticks.index(k) for k in points]
+        values = list(points.values())
+        axis.plot(
+            x,
+            [value["estimate"] for value in values],
+            linewidth=2,
+            markersize=6,
+            markeredgecolor="white",
+            markeredgewidth=1,
+            **style,
+        )
+        if all(value["interval"] for value in values):
+            lower, upper = zip(*(value["interval"] for value in values), strict=True)
+            axis.fill_between(x, lower, upper, color=style["color"], alpha=0.12, linewidth=0)
+    for axis in axes.values():
+        axis.axhline(0, color=SECONDARY, linewidth=1)
+        axis.grid(axis="y", color=GRID, linewidth=0.8)
+        axis.set_xticks(range(len(ticks)), ticks)
+        axis.set_xlabel("visible old tool responses", color=SECONDARY)
+    next(iter(axes.values())).set_ylabel("distance to Full", color=SECONDARY)
+    _save(figure, axes, models, out)
+    return True
+
+
+def main(arguments: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="kv-retention summary", description="Compare all models and benchmarks of a run."
+    )
+    parser.add_argument("run", type=Path, help="data/runs/NAME")
+    args = parser.parse_args(arguments)
+    reports = load_reports(args.run)
+    if not reports:
+        sys.exit(f"{args.run} has no reports yet, see kv-retention report")
+    out = args.run / "summary"
+    out.mkdir(exist_ok=True)
+    write_csv(reports, out / "summary.csv")
+    text = make_markdown(reports)
+    (out / "summary.md").write_text(text, encoding="utf-8")
+    print(text)
+    models = sorted({report["model"] for report in reports})
+    if len(models) > len(COLORS):
+        print(f"No figures: they can tell {len(COLORS)} models apart, not {len(models)}.")
+    else:
+        plot_parts(reports, models, out / "parts")
+        plot_depth(reports, models, out / "depth")
+    print(f"Written to {out}")

@@ -9,7 +9,7 @@ from enum import IntEnum
 
 import numpy as np
 
-from kv_retention.trajectories.models import ChatFormat
+from kv_retention.models.formats import ChatFormat
 
 
 class Source(IntEnum):
@@ -47,8 +47,9 @@ def partition(prompt_ids: np.ndarray, chat_format: ChatFormat) -> tuple[np.ndarr
     if starts[-1] + 1 >= len(prompt_ids):
         raise PartitionError("the prompt ends inside a message header")
     roles = prompt_ids[starts + 1]
-    # The prefix is <|im_start|>assistant\n for Qwen and <|start|>assistant for gpt-oss.
-    if roles[-1] != chat_format.assistant or len(prompt_ids) - starts[-1] > 3:
+    # The prefix is <|im_start|>assistant\n for Qwen2.5, the same and <think>\n for Qwen3, and
+    # <|start|>assistant for gpt-oss.
+    if roles[-1] != chat_format.assistant or len(prompt_ids) - starts[-1] > chat_format.prefix:
         raise PartitionError("the prompt does not end with a generation prefix")
 
     users = np.flatnonzero(roles == chat_format.user)
@@ -108,13 +109,15 @@ def count_turns(turn: np.ndarray) -> int:
     return int(turn.max()) + 1 if len(turn) else 0
 
 
-def count_message_turns(messages: list[dict]) -> int:
-    """The number of the agent's turns in the messages of a chat request."""
+def count_message_turns(messages: list[dict], empty_messages: bool = False) -> int:
+    """The number of the agent's turns in the messages of a chat request. `empty_messages`
+    tells whether the template renders messages without text and tool calls."""
     turns, previous_own = 0, False
     for message in messages:
         own = message["role"] == "assistant"
-        if own and not (message.get("content") or message.get("tool_calls")):
-            continue  # templates leave out empty messages
+        empty = not (message.get("content") or message.get("tool_calls"))
+        if own and empty and not empty_messages:
+            continue
         turns += own and not previous_own
         previous_own = own
     return turns

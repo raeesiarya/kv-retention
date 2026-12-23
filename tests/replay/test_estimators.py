@@ -9,6 +9,8 @@ from kv_retention.measure.estimators import (
     STATES,
     depth_of_draws,
     estimate,
+    matches,
+    restore_error,
     state_distribution,
     violates_nesting,
 )
@@ -142,6 +144,58 @@ def test_same_tool_with_other_arguments():
     assert (values["tool_reflex"], values["tool_written"], values["tool_raw"]) == (0.5, 0.5, 0)
 
 
+def with_actions(step, **actions):
+    for name, drawn in actions.items():
+        step["conditions"][name]["actions"] = [["answer", x] for x in drawn]
+    return step
+
+
+def test_distance_by_hand():
+    assert matches(list("aab"), list("aab")) == pytest.approx(1 / 3)
+    assert matches(list("aab"), list("bba")) == pytest.approx(5 / 6 - 1 / 6)
+
+    step = make_step("a", [0, 0], [0, 0], [1, 1])
+    step = with_actions(step, full="aa", kv="aa", text="bb", new="ab")
+    values = {k: v["estimate"] for k, v in estimate([step])["estimates"].items()}
+    assert values["self_full"] == 1
+    assert (values["distance_kv"], values["overlap_kv"]) == (0, 1)
+    assert (values["distance_text"], values["overlap_text"]) == (1, 0)
+    # The estimate has no bias, but it is rough for two draws. The true distance is 0.25.
+    assert (values["distance_new"], values["overlap_new"]) == (0, 1)
+    assert values["tool_distance_text"] == 0
+    assert "distance_kv" not in estimate([make_step("a", [1], [1], [1])])["estimates"]
+
+
+def test_restore_error_by_hand():
+    step = with_actions(make_step("a", *[[0, 0, 0]] * 3), text="abb", kv="aab")
+    nu, distance = restore_error(step)
+    assert nu == pytest.approx(1 / 3)
+    # Each repeats an action in 1 of 3 pairs, and 2 of the 6 pairs between them are equal.
+    assert distance == pytest.approx(1 / 3 - 2 / 6)
+    values = estimate([step])["estimates"]
+    assert values["nu"]["estimate"] == nu and values["tool_nu"]["estimate"] == 0
+    assert values["nu_distance"]["estimate"] == pytest.approx(distance)
+
+
+def test_distance_is_not_misled_by_chance_disagreement():
+    """Kv has the distribution of Full with other noise, and Text has another one."""
+    random = np.random.default_rng(0)
+    steps = []
+    for i in range(600):
+        full, kv = (random.choice(list("abc"), 16, p=[0.5, 0.3, 0.2]) for _ in range(2))
+        text = random.choice(list("abd"), 16, p=[0.2, 0.3, 0.5])
+        e = [(x == full).astype(int).tolist() for x in (text, kv)]
+        step = make_step(str(i), [0] * 16, *e)
+        steps.append(with_actions(step, full=full, kv=kv, text=text))
+    values = estimate(steps, resamples=300)["estimates"]
+    assert values["E_kv"]["estimate"] == pytest.approx(0.38, abs=0.02)  # looks raw
+    assert values["raw"]["estimate"] > 0.4
+    assert values["distance_kv"]["estimate"] == pytest.approx(0, abs=0.01)
+    assert values["overlap_kv"]["estimate"] == pytest.approx(1, abs=0.03)
+    # Half of 0.3^2 + 0.2^2 + 0.5^2
+    assert values["distance_text"]["estimate"] == pytest.approx(0.19, abs=0.02)
+
+
 def test_depth_by_hand():
     # Draws: agrees from the start, from depth 2, by chance at 1 and then from 4, and never.
     e = np.array([[1, 0, 0, 0], [1, 0, 1, 0], [1, 1, 0, 0], [1, 1, 1, 0], [1] * 4], dtype=bool)
@@ -181,3 +235,47 @@ def test_rolling_and_mixed_by_hand():
 
 def test_bins():
     assert [_bin(x, (0, 5, 10)) for x in (0, 4, 5, 10, 99)] == ["0-4", "0-4", "5-9", "10+", "10+"]
+
+
+def without_noise(step):
+    """The same step as measured in AKV, where every condition has draws of its own."""
+    for condition in step["conditions"].values():
+        del condition["agreement"], condition["token_agreement"]
+    return step
+
+
+def test_parts_by_hand():
+    step = without_noise(make_step("a", *[[0, 0]] * 3))
+    step = with_actions(step, full="aa", kv="aa", text="bb", new="cc", full_again="aa")
+    step = with_actions(step, random_control="dd", text_contiguous="aa")
+    values = {k: v["estimate"] for k, v in estimate([step])["estimates"].items()}
+    # The cache brings the action to that of Full, and the text alone does not.
+    assert [values[f"part_{x}"] for x in ("text", "cache", "responses")] == [0, 1, 0]
+    assert values["nu_distance"] == 1 and values["distance_full_again"] == 0
+    assert (values["control_distance"], values["position_distance"]) == (1, -1)
+    assert values["tool_part_cache"] == 0
+    assert not {"raw", "nu", "E_kv", "eta", "phi_first"} & set(values)
+
+
+def test_warnings_without_shared_noise():
+    def result(**actions):
+        steps = [without_noise(make_step(t, *[[0] * 4] * 3)) for t in "abc"]
+        return estimate([with_actions(s, **actions) for s in steps], 100)
+
+    same = {"full": "aaaa", "kv": "aaaa", "full_again": "aaaa"}
+    right = {"new": 0.0, "text": 0.0, "kv": 0.0, "full": 0.9}
+    expected = {"new": False, "text": False, "kv": False, "full": True}
+    answers = {"raw": {"draws": 10, "right": right, "expected": expected}}
+    good = result(**same, random_control="bbbb")
+    assert warnings(good, {"answers": answers}) == []
+    right["kv"] = 0.5
+    (found,) = warnings(good, {"answers": answers})
+    assert "known raw: kv" in found
+    right["full"] = 0.1
+    (found,) = warnings(good, {"answers": answers})
+    assert "Full is right in only" in found
+    bad = result(**same | {"full_again": "bbbb"}, random_control="aaaa")
+    found = warnings(bad, {"answers": {}})
+    assert [w.split()[-1] for w in found] == ["(distance_full_again)", "(control_distance)"]
+    unique = result(full="abcd", kv="abcd", full_again="abcd", random_control="efgh")
+    assert "(self_full)" in warnings(unique, {"answers": {}})[0]

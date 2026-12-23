@@ -1,0 +1,64 @@
+import csv
+import json
+
+import pytest
+
+from kv_retention.analysis import summary
+from kv_retention.trajectories.recording import Recording, write_recording
+
+
+def value(estimate, spread=0.05):
+    return {"estimate": estimate, "interval": [estimate - spread, estimate + spread]}
+
+
+def make_run(root, models, benchmarks=("browsecomp", "swebench"), depths=(1, 2, 16)):
+    for b, benchmark in enumerate(benchmarks):
+        for m, model in enumerate(models):
+            shift = 0.05 * m + 0.03 * b
+            estimates = {
+                "self_full": value(0.6),
+                "distance_new": value(0.5 + shift),
+                "part_text": value(0.3 + shift),
+                "part_cache": value(-0.02),
+                "part_responses": value(0.22),
+                "distance_kv": value(0.22 + shift),
+                "nu_distance": {"estimate": None, "interval": None},
+            }
+            estimates |= {f"distance_depth_{k}": value(0.2 / k + shift) for k in depths}
+            main = {"steps": 100, "trajectories": 10, "estimates": estimates}
+            run = root / "trajectories" / f"{benchmark}-{model}"
+            write_recording(run, Recording(benchmark, model, f"x/{model}", "hermes"))
+            out = root / "results" / run.name
+            out.mkdir(parents=True)
+            (out / "config.json").write_text(json.dumps({"run": str(run)}))
+            report = {"main": main, "warnings": ["look here"] if m else []}
+            (out / "report.json").write_text(json.dumps(report))
+    return root
+
+
+def test_summary(tmp_path, capsys):
+    run = make_run(tmp_path, ["gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507"])
+    summary.main([str(run)])
+    out = capsys.readouterr().out
+    assert "| swebench | gpt-oss-20b | 100 | 0.600 [0.550, 0.650] |" in out
+    assert "- browsecomp, Qwen3-30B-A3B-Thinking-2507: look here" in out
+    with (run / "summary/summary.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 4 * 10
+    assert {row["model"] for row in rows} == {"gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507"}
+    for name in ("parts.pdf", "parts.png", "depth.pdf", "depth.png"):
+        assert (run / "summary" / name).stat().st_size > 1000
+
+
+def test_what_was_not_measured_is_left_out(tmp_path, capsys):
+    run = make_run(tmp_path, ["m"], ["swebench"], depths=())
+    summary.main([str(run)])
+    assert (run / "summary/parts.png").exists() and not (run / "summary/depth.png").exists()
+
+
+def test_more_models_than_colors(tmp_path, capsys):
+    run = make_run(tmp_path, [f"m{i}" for i in range(9)], ["swebench"])
+    summary.main([str(run)])
+    assert "No figures" in capsys.readouterr().out
+    with pytest.raises(SystemExit, match="no reports yet"):
+        summary.main([str(tmp_path / "other")])

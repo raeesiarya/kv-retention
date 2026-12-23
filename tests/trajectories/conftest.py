@@ -6,19 +6,55 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from kv_retention.trajectories.models import MODELS
+from kv_retention.models import Model, find_config, load_settings
+from kv_retention.models.formats import ChatFormat, parse_harmony, parse_hermes
 from kv_retention.trajectories.proxy import Recorder, make_server
 
 QWEN = "Qwen/Qwen2.5-7B-Instruct-1M"
+QWEN3 = "Qwen/Qwen3-30B-A3B-Thinking-2507"
 GPT_OSS = "openai/gpt-oss-20b"
+# The token ids that the formats have to find in the tokenizers. Written down by hand.
+QWEN_FORMAT = ChatFormat(
+    start=151644,  # <|im_start|>
+    user=872,
+    assistant=77091,
+    instructions=(8948,),
+    parse=parse_hermes,
+    # "\n<tool_response" without its ">", which is one token with the line breaks after it
+    tool_response=(198, 27, 14172, 9655),
+)
+QWEN3_FORMAT = ChatFormat(
+    start=151644,
+    user=872,
+    assistant=77091,
+    instructions=(8948,),
+    parse=parse_hermes,
+    tool_response=(198, 151665),
+    prefix=5,
+    empty_messages=True,
+    thinks=True,
+)
+HARMONY_FORMAT = ChatFormat(
+    start=200006,  # <|start|>
+    user=1428,
+    assistant=173781,
+    instructions=(17360, 77944),
+    parse=parse_harmony,
+    prefix=2,
+)
 TASKS = {"1": "Who wrote it?", "12": "Who wrote it? And when?", "a__b-3": "Fix the bug."}
+
+
+def settings_of(name: str) -> Model:
+    config = find_config(name)
+    return load_settings(config.name, config.format)
 
 
 @pytest.fixture(scope="session")
 def tokenizers():
     transformers = pytest.importorskip("transformers")
     try:
-        return {m: transformers.AutoTokenizer.from_pretrained(m) for m in (QWEN, GPT_OSS)}
+        return {m: transformers.AutoTokenizer.from_pretrained(m) for m in (QWEN, QWEN3, GPT_OSS)}
     except OSError as error:
         pytest.skip(f"tokenizers are not available: {error}")
 
@@ -81,7 +117,7 @@ class Setup:
     def __init__(self, model: str, tokenizer, out, fake=None, settings=None) -> None:
         self.model, self.tokenizer, self.out = model, tokenizer, out
         self.fake = fake or FakeVLLM(tokenizer)
-        self.recorder = Recorder(settings or MODELS[model], self.fake.url, out, TASKS)
+        self.recorder = Recorder(settings or settings_of(model), self.fake.url, out, TASKS)
         self.http = make_server(self.recorder, 0)
         self.url = f"http://127.0.0.1:{self.http.server_port}/v1"
         threading.Thread(target=self.http.serve_forever, daemon=True).start()

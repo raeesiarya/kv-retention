@@ -1,0 +1,3 @@
+name: openai/gpt-oss-120b
+format: harmony
+vllm_options: [--tool-call-parser, openai, --reasoning-parser, openai_gptoss]

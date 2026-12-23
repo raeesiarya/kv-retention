@@ -13,18 +13,18 @@ import re
 
 import pytest
 
+from kv_retention.models import Model
 from kv_retention.trajectories.check import problems
-from kv_retention.trajectories.models import QWEN, Model
 from kv_retention.trajectories.partition import Source
 from kv_retention.trajectories.store import load_trajectory
 
-from .conftest import FakeVLLM, Setup
+from .conftest import QWEN_FORMAT, FakeVLLM, Setup
 
 pytestmark = pytest.mark.local_model
 
 NAME = "Qwen/Qwen2.5-0.5B-Instruct"
 SETTINGS = Model(
-    QWEN,
+    QWEN_FORMAT,
     (151645, 151643),
     {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "repetition_penalty": 1.1},
 )
@@ -131,7 +131,7 @@ def check_replay(s: Setup, call) -> None:
     """The step can be replayed under the four conditions (Eq. 2 to 5)."""
     from kv_retention.measure.replay import replay_step
 
-    arguments = {"step": "s", "draws": 2, "stop_ids": SETTINGS.stop_ids, "answers": False}
+    arguments = {"step": "s", "draws": 2, "settings": SETTINGS, "answers": None}
     model = s.fake.model
     result = replay_step(model, s.tokenizer, call, max_tokens=60, **arguments)
     assert list(result.actions) == ["new", "text", "kv", "full"]
@@ -148,10 +148,10 @@ def check_replay(s: Setup, call) -> None:
 def check_measurement(s: Setup) -> None:
     """From the recorded run to the report (Eq. 6 to 10)."""
     from kv_retention.analysis.report import load_steps, make_report
-    from kv_retention.measure.run import measure_run
+    from kv_retention.measure.transformers import measure_run
 
     out = s.out.parent / "results"
-    measure_run(s.out, out, s.fake.model, s.tokenizer, SETTINGS, draws=4, max_tokens=60)
+    measure_run(s.out, out, s.fake.model, s.tokenizer, SETTINGS, None, draws=4, max_tokens=60)
     steps = load_steps(out)
     assert len(steps) == len(load_trajectory(s.out / "a__b-3").steps)
     values = make_report(steps, resamples=100)["main"]["estimates"]
@@ -217,7 +217,7 @@ def test_mini_swe_agent(local):
     kwargs = {"api_base": local.url, "seed": SEED, "max_tokens": 200}
     config = recursive_merge(
         get_config_from_spec("swebench.yaml"),
-        get_config_from_spec("configs/swebench.yaml"),
+        get_config_from_spec("configs/mini-swe-agent.yaml"),
         {"model": {"model_name": f"hosted_vllm/{NAME}", "model_kwargs": kwargs}},
         {"agent": limits | {"instance_template": instructions}},
     )

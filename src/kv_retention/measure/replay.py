@@ -1,6 +1,6 @@
 """Replay one recorded step under a set of conditions and compare the actions with Full.
 
-uv run --extra gpu python -m kv_retention.measure.replay TRAJECTORY --step 3 --draws 4
+kv-retention replay data/runs/NAME/trajectories/RUN/TASK --step 3 --draws 4
 """
 
 import argparse
@@ -16,8 +16,10 @@ from kv_retention.cache.conditions import Condition, four_conditions
 from kv_retention.cache.restricted import condition_states
 from kv_retention.generation.coupled import forced_log_probabilities, generate, token_agreement
 from kv_retention.generation.sampler import Sampling, SharedNoise
-from kv_retention.trajectories.models import MODELS
+from kv_retention.measure.steps import Answers
+from kv_retention.models import Model
 from kv_retention.trajectories.partition import Source
+from kv_retention.trajectories.recording import read_recording
 from kv_retention.trajectories.store import ModelCall, load_trajectory
 
 
@@ -37,8 +39,8 @@ def replay_step(
     call: ModelCall,
     step: str,
     draws: int,
-    stop_ids: tuple[int, ...],
-    answers: bool,
+    settings: Model,
+    answers: Answers,
     max_tokens: int,
     seed: int = 0,
     conditions: list[Condition] | None = None,
@@ -81,7 +83,7 @@ def replay_step(
                 sampling,
                 noise,
                 range(start, min(start + size, draws)),
-                stop_ids,
+                settings.stop_ids,
                 max_tokens,
             )
         ]
@@ -93,7 +95,9 @@ def replay_step(
 
     for name in names:
         result.actions[name] = [
-            parse_action(tokenizer.decode(y), finished=y[-1] in stop_ids, answers=answers)
+            parse_action(
+                tokenizer.decode(y), y[-1] in settings.stop_ids, settings.chat_format, answers
+            )
             for y in result.outputs[name]
         ]
     keys = {condition.name: condition.key for condition in conditions}
@@ -115,28 +119,30 @@ def load_model(name: str):
     return model.eval(), AutoTokenizer.from_pretrained(name)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Replay one step under the four conditions.")
+def main(arguments: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="kv-retention replay", description="Replay one step under the four conditions."
+    )
     parser.add_argument("trajectory", type=Path)
     parser.add_argument("--step", type=int, required=True, help="index into the steps")
     parser.add_argument("--draws", type=int, default=4)
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--seed", type=int, default=0)
-    args = parser.parse_args()
+    args = parser.parse_args(arguments)
 
-    run = args.trajectory.resolve().parent.name
+    run = args.trajectory.resolve().parent
+    recording = read_recording(run)
     trajectory = load_trajectory(args.trajectory.resolve())
     call = trajectory.steps[args.step]
-    name = call.request["model"]
-    model, tokenizer = load_model(name)
+    model, tokenizer = load_model(recording.model)
     result = replay_step(
         model,
         tokenizer,
         call,
-        step=f"{run}/{trajectory.task_id}/{call.index}",
+        step=f"{run.name}/{trajectory.task_id}/{call.index}",
         draws=args.draws,
-        stop_ids=MODELS[name].stop_ids,
-        answers=not run.startswith("swebench"),
+        settings=recording.settings(),
+        answers=recording.answers,
         max_tokens=args.max_tokens,
         seed=args.seed,
     )
@@ -148,7 +154,3 @@ def main() -> None:
             "actions": [[action.kind, *action.content] for action in actions],
         }
         print(json.dumps(line, ensure_ascii=False))
-
-
-if __name__ == "__main__":
-    main()

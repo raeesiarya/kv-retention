@@ -2,7 +2,10 @@ import json
 
 import pytest
 
-from kv_retention.actions.parse import MALFORMED, normalize_answer, parse_action
+from kv_retention.actions.parse import MALFORMED, parse_action
+from kv_retention.benchmarks.browsecomp import exact_answer
+
+from ..trajectories.conftest import HARMONY_FORMAT, QWEN3_FORMAT, QWEN_FORMAT
 
 
 def hermes(arguments, name="bash", before="Let me look."):
@@ -17,8 +20,9 @@ def harmony(arguments, end="<|call|>", thought="hm"):
     )
 
 
-def action(text, finished=True, answers=True):
-    return parse_action(text, finished, answers)
+def action(text, finished=True, answers=exact_answer):
+    chat_format = HARMONY_FORMAT if "<|message|>" in text else QWEN_FORMAT
+    return parse_action(text, finished, chat_format, answers)
 
 
 def test_tool_calls_are_compared_without_the_reasoning():
@@ -57,10 +61,21 @@ def test_malformed_outputs_are_one_action(text):
     assert action(text) == MALFORMED
 
 
+def test_output_that_begins_inside_of_the_reasoning():
+    def thinking(text, finished=True):
+        return parse_action(text, finished, QWEN3_FORMAT, exact_answer)
+
+    call = hermes({"command": "ls"}, before="")
+    mentioned = hermes({"command": "rm"}, before="I could write")
+    assert thinking(f"{mentioned}\n</think>\n\n{call}") == action(call)
+    assert thinking(mentioned) == MALFORMED  # the reasoning never ended
+    assert thinking("Hm.\n</think>\n\nExact Answer: Ida<|im_end|>").content == ("ida",)
+
+
 def test_text_without_a_call():
     text = "The bug is fixed.<|im_end|>"
     assert action(text).kind == "answer"
-    assert action(text, answers=False) == MALFORMED  # mini-swe-agent
+    assert action(text, answers=None) == MALFORMED  # mini-swe-agent
     assert action("The bug is", finished=False) == MALFORMED
 
 
@@ -87,5 +102,5 @@ def test_answers_are_compared_on_the_exact_answer():
         ("no field", "no field"),
     ],
 )
-def test_normalize_answer(text, expected):
-    assert normalize_answer(text) == expected
+def test_exact_answer(text, expected):
+    assert exact_answer(text) == expected

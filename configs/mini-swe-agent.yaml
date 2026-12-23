@@ -1,4 +1,5 @@
-# Merged over the swebench.yaml that ships with mini-swe-agent, see scripts/record.sh.
+# Merged over the swebench.yaml that ships with mini-swe-agent, see benchmarks/swebench.py,
+# which also sets the address of the model server.
 agent:
   # mini-swe-agent 3 compacts the context by default. The trajectories need all of it.
   context:
@@ -7,6 +8,5 @@ agent:
 model:
   cost_tracking: ignore_errors
   model_kwargs:
-    api_base: http://localhost:8100/v1
     api_key: EMPTY
     timeout: 3600

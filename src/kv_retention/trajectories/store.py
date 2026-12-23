@@ -60,6 +60,18 @@ def write_json(path: Path, value) -> None:
     _write(path, lambda stream: stream.write(json.dumps(value, indent=2).encode()))
 
 
+def start_results(out: Path, config: dict) -> None:
+    """Results of different settings or versions are not mixed in one directory."""
+    out.mkdir(parents=True, exist_ok=True)
+    path = out / "config.json"
+    if not path.exists():
+        write_json(path, config)
+    stored = json.loads(path.read_text())
+    different = sorted(k for k in stored | config if stored.get(k) != config.get(k))
+    if different:
+        raise ValueError(f"{out} has results with other settings: {', '.join(different)}")
+
+
 def save_call(directory: Path, call: ModelCall) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     arrays = {name: getattr(call, name) for name in ARRAYS}
