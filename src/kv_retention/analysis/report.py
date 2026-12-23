@@ -1,5 +1,6 @@
-"""Tables of the results, with the calibration next to them. The results are distances between
-distributions of the action.
+"""Tables of the results, with the calibration next to them.
+
+The results are distances between distributions of the action.
 
     kv-retention report data/runs/NAME/results/RUN --known data/runs/NAME/known-MODEL.json
 
@@ -39,7 +40,14 @@ DISTRIBUTIONS = [
 
 
 def load_steps(results: Path) -> list[dict]:
-    """All results, with the outcome of the trajectory from the recorded run."""
+    """Read all measured steps.
+
+    Args:
+        results: Directory of the results, with the file config.json.
+
+    Returns:
+        The steps, each with the `outcome` of its trajectory from the recorded run.
+    """
     run = results / json.loads((results / "config.json").read_text())["run"]
     outcomes: dict[str, str] = {}
     steps = []
@@ -55,6 +63,15 @@ def load_steps(results: Path) -> list[dict]:
 
 
 def _bin(value: int, edges: tuple[int, ...]) -> str:
+    """Name the bin that a value is in.
+
+    Args:
+        value: The value.
+        edges: The lower ends of the bins, in ascending order.
+
+    Returns:
+        The first and last value of the bin, or the first and a plus sign for the last bin.
+    """
     lower = max(edge for edge in edges if edge <= value)
     later = [edge for edge in edges if edge > lower]
     return f"{lower}-{later[0] - 1}" if later else f"{lower}+"
@@ -72,7 +89,15 @@ BREAKDOWNS = {
 
 
 def warnings(main: dict, known: dict | None) -> list[str]:
-    """What to look at before the results are used."""
+    """Find what to look at before the results are used.
+
+    Args:
+        main: The estimates over the steps with old tool responses.
+        known: The output of `kv-retention known`, or None if it was not run.
+
+    Returns:
+        One sentence per warning.
+    """
     found = []
     values = main["estimates"]
     repeated = values.get("self_full")
@@ -98,7 +123,14 @@ def warnings(main: dict, known: dict | None) -> list[str]:
 
 
 def answer_warnings(answers: dict) -> list[str]:
-    """Known tasks that did not come out as designed."""
+    """Find the known tasks that did not come out as designed.
+
+    Args:
+        answers: The `answers` in the output of `kv-retention known`.
+
+    Returns:
+        One sentence per warning.
+    """
     found = []
     for design, result in answers.items():
         solved = result["right"]["full"]
@@ -116,8 +148,19 @@ def answer_warnings(answers: dict) -> list[str]:
 
 
 def make_report(steps: list[dict], known: dict | None = None, resamples: int = 10_000) -> dict:
-    """The main results are over the steps with old tool responses. At the other steps
-    Text, Kv and Full are the same computation, so nothing can depend on them."""
+    """Estimate everything, over all steps and by group.
+
+    The main results are over the steps with old tool responses. At the other steps Text, Kv and
+    Full are the same computation, so nothing can depend on them.
+
+    Args:
+        steps: The steps from `load_steps`.
+        known: The output of `kv-retention known`, or None if it was not run.
+        resamples: The number of bootstrap resamples.
+
+    Returns:
+        The estimates `main`, `all_steps` and `breakdowns`, with `known` and the `warnings`.
+    """
     main = [step for step in steps if step["tokens"]["O"] > 0]
     report = {
         "main": estimate(main, resamples),
@@ -137,7 +180,12 @@ def make_report(steps: list[dict], known: dict | None = None, resamples: int = 1
 
 
 def write_table(report: dict, path: Path) -> None:
-    """All estimates, one per line."""
+    """Write all estimates to a CSV file, one per line.
+
+    Args:
+        report: The report from `make_report`.
+        path: The file to write.
+    """
     sections = {("all", "main"): report["main"], ("all", "all_steps"): report["all_steps"]}
     for name, groups in report["breakdowns"].items():
         sections |= {(name, group): result for group, result in groups.items()}
@@ -153,6 +201,11 @@ def write_table(report: dict, path: Path) -> None:
 
 
 def main(arguments: list[str] | None = None) -> None:
+    """Write the report of one benchmark and model, and print the main results.
+
+    Args:
+        arguments: The options. Those of the process if None.
+    """
     parser = argparse.ArgumentParser(
         prog="kv-retention report", description="Report the results of one benchmark and model."
     )

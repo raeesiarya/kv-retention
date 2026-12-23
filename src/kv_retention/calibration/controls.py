@@ -11,7 +11,15 @@ POSITIONS = "text_contiguous"
 
 
 def control_conditions(source: np.ndarray, random: np.random.Generator) -> list[Condition]:
-    """The conditions for identity, the random control and positions."""
+    """Build the conditions for identity, the random control and positions.
+
+    Args:
+        source: The `Source` of every token of the prompt.
+        random: Chooses the tokens that the random control drops.
+
+    Returns:
+        The conditions `IDENTITY`, `RANDOM` and `POSITIONS`.
+    """
     p, s, o, n = (source == value for value in Source)
     history = p | s | o
     # As many tokens as Kv drops, chosen uniformly from the agent's messages and the old

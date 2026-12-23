@@ -30,18 +30,31 @@ class Condition:
     dropped_at: np.ndarray | None = None
 
     def token_positions(self) -> np.ndarray:
+        """Return the position of every token, by default its index in the prompt.
+
+        Returns:
+            One position per token of the prompt.
+        """
         return np.arange(len(self.visible)) if self.positions is None else self.positions
 
     @property
     def cache_key(self) -> tuple:
-        """Conditions with the same key share the forward pass over U."""
+        """Conditions with the same key share the forward pass over U.
+
+        Returns:
+            A key that can be hashed, made of U, the positions, `rerun` and `dropped_at`.
+        """
         dropped = None if self.dropped_at is None else self.dropped_at.tobytes()
         positions = self.token_positions().tobytes()
         return self.computed_with.tobytes(), positions, self.rerun, dropped
 
     @property
     def key(self) -> tuple:
-        """Conditions with the same key are the same computation."""
+        """Conditions with the same key are the same computation.
+
+        Returns:
+            `cache_key` with V.
+        """
         return *self.cache_key, self.visible.tobytes()
 
 
@@ -49,7 +62,14 @@ ORDER = ("new", "text", "kv", "full")
 
 
 def four_conditions(source: np.ndarray) -> list[Condition]:
-    """New, Text, Kv and Full, in the order c_0, ..., c_3."""
+    """Build New, Text, Kv and Full, in the order c_0, ..., c_3.
+
+    Args:
+        source: The `Source` of every token of the prompt.
+
+    Returns:
+        The four conditions, in the order of `ORDER`.
+    """
     p, s, o, n = (source == value for value in Source)
     return [
         Condition("new", p | n, p),
@@ -67,15 +87,33 @@ ROLLING = (12,)
 
 
 def latest_tool_responses(source: np.ndarray, turn: np.ndarray, k: int) -> np.ndarray:
-    """The mask of O_t^(k), the latest k old tool responses. All responses to one turn of
-    the agent count as one, as in Cache Engineering."""
+    """Mark O_t^(k), the latest k old tool responses.
+
+    All responses to one turn of the agent count as one, as in Cache Engineering.
+
+    Args:
+        source: The `Source` of every token of the prompt.
+        turn: The turn of every token.
+        k: The number of responses.
+
+    Returns:
+        A mask over the prompt. It has all old responses if there are fewer than k.
+    """
     old = source == Source.OLD_TOOL
     turns = np.unique(turn[old])
     return old & np.isin(turn, turns[len(turns) - min(k, len(turns)) :])
 
 
 def depth_conditions(source: np.ndarray, turn: np.ndarray) -> list[Condition]:
-    """Kv with the latest k old tool responses visible (c_2^(k))."""
+    """Build Kv with the latest k old tool responses visible (c_2^(k)).
+
+    Args:
+        source: The `Source` of every token of the prompt.
+        turn: The turn of every token.
+
+    Returns:
+        One condition for every k in `DEPTHS`.
+    """
     history = source != Source.NEW_TOOL
     base = source != Source.OLD_TOOL
     return [
@@ -85,10 +123,17 @@ def depth_conditions(source: np.ndarray, turn: np.ndarray) -> list[Condition]:
 
 
 def rolling_conditions(source: np.ndarray, turn: np.ndarray) -> list[Condition]:
-    """The cache of a policy that keeps the latest k tool responses at every step.
+    """Build the cache of a policy that keeps the latest k tool responses at every step.
 
     A response is dropped before the k-th response after it is processed. Tokens that
     follow never attend to it.
+
+    Args:
+        source: The `Source` of every token of the prompt.
+        turn: The turn of every token.
+
+    Returns:
+        One condition for every k in `ROLLING`.
     """
     history = source != Source.NEW_TOOL
     old = source == Source.OLD_TOOL

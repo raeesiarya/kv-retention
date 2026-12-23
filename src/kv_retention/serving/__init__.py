@@ -1,1 +1,1 @@
-"""What the measured states mean for serving systems."""
+"""Starting the model servers, and the requests to AKV."""

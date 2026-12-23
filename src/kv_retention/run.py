@@ -1,5 +1,7 @@
-"""Run the whole experiment with one command: start the servers, record the agents, measure
-in AKV, evaluate the tasks and write the reports.
+"""Run the whole experiment with one command.
+
+This starts the servers, records the agents, measures in AKV, evaluates the tasks and writes
+the reports.
 
     kv-retention run --models gpt-oss-20b --tasks 5 --name pilot
     kv-retention run --models gpt-oss-20b --tasks 5 --name pilot --dry-run
@@ -42,8 +44,16 @@ SETTINGS = (
 
 
 def check_known(known: dict) -> list[str]:
-    """Why the known tasks speak against a measurement with this model and server. Smaller
-    deviations are only warnings in the report. The result of `latent` is not known."""
+    """Find what speaks against a measurement with this model and server.
+
+    Smaller deviations are only warnings in the report. The result of `latent` is not known.
+
+    Args:
+        known: The output of `kv-retention known`.
+
+    Returns:
+        One sentence per problem.
+    """
     found = []
     for design, result in known["answers"].items():
         if design == "latent":
@@ -62,26 +72,62 @@ class Experiment:
     def __init__(
         self, args: argparse.Namespace, model: ModelConfig, runner: Runner, out: Path
     ) -> None:
+        """Prepare the steps. Nothing runs yet.
+
+        Args:
+            args: The options of `kv-retention run`.
+            model: The model to measure.
+            runner: Runs the programs, or only prints them.
+            out: Directory of the run.
+        """
         self.args, self.model, self.runner, self.out = args, model, runner, out
         self.benchmarks = [benchmarks()[name] for name in args.benchmarks]
         self.known = out / f"known-{model.label}.json"
 
     def _done(self, step: str) -> Path:
+        """Name the file that marks a step as done.
+
+        Args:
+            step: The step with its benchmark and model.
+
+        Returns:
+            The path of the file.
+        """
         return self.out / "done" / step
 
     def _pending(self, step: str) -> list[Benchmark]:
-        """The benchmarks for which a step still has to run."""
+        """Find the benchmarks for which a step still has to run.
+
+        Args:
+            step: A name from `STEPS`.
+
+        Returns:
+            The benchmarks. Empty if the step was not chosen.
+        """
         if step not in self.args.steps:
             return []
         label = self.model.label
         return [b for b in self.benchmarks if not self._done(f"{step}-{b.name}-{label}").exists()]
 
     def _finish(self, step: str) -> None:
+        """Mark a step as done, except in a dry run.
+
+        Args:
+            step: The step with its benchmark and model.
+        """
         if not self.runner.dry:
             self._done(step).parent.mkdir(exist_ok=True)
             self._done(step).touch()
 
     def _job(self, benchmark: Benchmark) -> Job:
+        """Describe the work for a benchmark, and create its directories.
+
+        Args:
+            benchmark: The benchmark to run.
+
+        Returns:
+            The benchmark with this model.
+        """
         directory = f"{benchmark.name}-{self.model.label}"
         job = Job(
             model=self.model,
@@ -101,6 +147,17 @@ class Experiment:
         return job
 
     def _server(self, system: str, port: int, ready: str, options: str):
+        """Prepare a model server.
+
+        Args:
+            system: "vllm" or "akv".
+            port: The port of the server.
+            ready: The path that answers once the server is ready.
+            options: More options for the server, as one text.
+
+        Returns:
+            A context manager in which the server runs.
+        """
         arguments = [system, self.model.argument, "--port", port]
         arguments += ["--context-length", self.args.context_length]
         if system == "vllm":
@@ -113,12 +170,27 @@ class Experiment:
         return self.runner.server(f"{system}-{self.model.label}", command, port, ready)
 
     def _akv(self):
+        """Prepare the server that measures.
+
+        Returns:
+            A context manager in which AKV runs.
+        """
         return self._server("akv", self.args.akv_port, "/health", self.args.akv_options)
 
     def _vllm(self):
+        """Prepare the server that the agents use.
+
+        Returns:
+            A context manager in which vLLM runs.
+        """
         return self._server("vllm", self.args.vllm_port, "/v1/models", self.args.vllm_options)
 
     def run(self) -> None:
+        """Do all chosen steps that are not done yet.
+
+        Raises:
+            RunError: If a step fails, or if the model fails the known tasks.
+        """
         # The known tasks come first. They need no trajectories, and they show whether AKV
         # and the model work before hours are spent on the recording.
         if "known" in self.args.steps and not self.known.exists():
@@ -147,15 +219,29 @@ class Experiment:
                 self._report(benchmark)
 
     def _known(self) -> None:
+        """Run the known tasks. AKV has to run."""
         arguments = [self.model.argument, self.known, "--draws", self.args.draws]
         arguments += ["--server", f"http://localhost:{self.args.akv_port}"]
         arguments += ["--seed", self.args.seed]
         self.runner.run(f"known-{self.model.label}", own_command("known", *arguments))
 
     def _trajectories(self, benchmark: Benchmark) -> Path:
+        """Name the directory of the trajectories.
+
+        Args:
+            benchmark: The benchmark to run.
+
+        Returns:
+            The path of the directory.
+        """
         return self.out / "trajectories" / f"{benchmark.name}-{self.model.label}"
 
     def _record(self, benchmark: Benchmark) -> None:
+        """Record the agents on a benchmark, and check the result. vLLM has to run.
+
+        Args:
+            benchmark: The benchmark to run.
+        """
         name = f"{benchmark.name}-{self.model.label}"
         job, out = self._job(benchmark), self._trajectories(benchmark)
         tasks = benchmark.prepare(job)
@@ -169,6 +255,11 @@ class Experiment:
         self._finish(f"record-{name}")
 
     def _measure(self, benchmark: Benchmark) -> None:
+        """Measure the recorded steps of a benchmark. AKV has to run.
+
+        Args:
+            benchmark: The benchmark to run.
+        """
         name = f"{benchmark.name}-{self.model.label}"
         arguments = [self._trajectories(benchmark), self.out / "results" / name]
         arguments += ["--server", f"http://localhost:{self.args.akv_port}"]
@@ -182,6 +273,11 @@ class Experiment:
         self._finish(f"measure-{name}")
 
     def _evaluate(self, benchmark: Benchmark) -> None:
+        """Evaluate the tasks of a benchmark, and store the outcomes.
+
+        Args:
+            benchmark: The benchmark to run.
+        """
         outcomes = benchmark.evaluate(self._job(benchmark))
         if self.runner.dry or outcomes is None:
             return
@@ -193,6 +289,11 @@ class Experiment:
         self._finish(f"evaluate-{benchmark.name}-{self.model.label}")
 
     def _report(self, benchmark: Benchmark) -> None:
+        """Write and print the report of a benchmark.
+
+        Args:
+            benchmark: The benchmark to run.
+        """
         name = f"{benchmark.name}-{self.model.label}"
         arguments = [self.out / "results" / name]
         if self.known.exists() or self.runner.dry:
@@ -201,6 +302,13 @@ class Experiment:
 
 
 def _run_and_show(runner: Runner, name: str, command: list[str]) -> None:
+    """Run a program and print its output.
+
+    Args:
+        runner: Runs the program.
+        name: The name of the log file, which is written anew.
+        command: The command as a list.
+    """
     log = runner.logs / f"{name}.log"
     if not runner.dry:
         log.unlink(missing_ok=True)
@@ -210,7 +318,21 @@ def _run_and_show(runner: Runner, name: str, command: list[str]) -> None:
 
 
 def _version() -> dict:
+    """Describe the version of this repository.
+
+    Returns:
+        The `commit`, and the `changed_files` that were not committed.
+    """
+
     def git(*arguments) -> str:
+        """Run git in this repository.
+
+        Args:
+            *arguments: The arguments of git.
+
+        Returns:
+            What it printed.
+        """
         command = ["git", "-C", str(paths.ROOT), *arguments]
         return subprocess.run(command, capture_output=True, text=True).stdout.strip()
 
@@ -219,7 +341,17 @@ def _version() -> dict:
 
 
 def _tasks(value: str) -> int:
-    """0 stands for all of them."""
+    """Read the number of tasks. This is the type of an option.
+
+    Args:
+        value: The text of the option: a number, or "all".
+
+    Returns:
+        The number, where 0 stands for all.
+
+    Raises:
+        ValueError: If it is no whole number or less than 1.
+    """
     if value == "all":
         return 0
     if int(value) < 1:
@@ -228,6 +360,17 @@ def _tasks(value: str) -> int:
 
 
 def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
+    """Read and check the options.
+
+    Args:
+        arguments: The options. Those of the process if None.
+
+    Returns:
+        The options, with the models as `ModelConfig`.
+
+    Raises:
+        SystemExit: If an option is wrong.
+    """
     parser = argparse.ArgumentParser(
         prog="kv-retention run",
         description="Run the whole experiment, or some of its steps.",
@@ -275,6 +418,15 @@ def parse_arguments(arguments: list[str] | None = None) -> argparse.Namespace:
 
 
 def _prepare(args: argparse.Namespace, out: Path) -> None:
+    """Check the machine and the settings, and store how the run was started.
+
+    Args:
+        args: The options of `kv-retention run`.
+        out: Directory of the run.
+
+    Raises:
+        RunError: If something is missing, or if the run was started with other settings.
+    """
     checks = doctor.examine(args.steps, [benchmarks()[name] for name in args.benchmarks])
     if missing := [f"{c.name}: {c.problem}" for c in checks if c.problem]:
         raise RunError("this machine is missing\n  " + "\n  ".join(missing))
@@ -291,6 +443,14 @@ def _prepare(args: argparse.Namespace, out: Path) -> None:
 
 
 def main(arguments: list[str] | None = None) -> None:
+    """Run the experiment for every model, and compare the models.
+
+    Args:
+        arguments: The options. Those of the process if None.
+
+    Raises:
+        SystemExit: If the run cannot continue.
+    """
     args = parse_arguments(arguments)
     out = args.data_dir / "runs" / args.name
     runner = Runner(out / "logs", dry=args.dry_run)

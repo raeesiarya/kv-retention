@@ -6,7 +6,15 @@ from kv_retention.trajectories.store import trajectory_directories, write_json
 
 
 def attach(run: Path, outcomes: dict[str, dict]) -> list[str]:
-    """Write outcome.json to every trajectory. Return the tasks without an outcome."""
+    """Write outcome.json to every trajectory.
+
+    Args:
+        run: Directory of the trajectories.
+        outcomes: `success` and `status` by task id, see `Benchmark.evaluate`.
+
+    Returns:
+        The tasks without an outcome.
+    """
     missing = []
     for directory in trajectory_directories(run):
         if directory.name in outcomes:

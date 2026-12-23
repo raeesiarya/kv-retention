@@ -20,6 +20,11 @@ wandb/
 *.npz
 *.parquet
 
+# Logs and coverage
+logs/
+.coverage
+coverage.xml
+
 # Secrets and local settings
 .env
 .env.*
@@ -28,5 +33,6 @@ wandb/
 # Editors and OS
 .DS_Store
 .idea/
-.vscode/
+.vscode/*
+!.vscode/settings.json
 .ipynb_checkpoints/

@@ -13,6 +13,8 @@ from kv_retention.models.formats import ChatFormat
 
 
 class Source(IntEnum):
+    """The part of the context that a token belongs to."""
+
     INSTRUCTIONS = 0  # P
     OWN = 1  # S_t
     OLD_TOOL = 2  # O_t
@@ -24,7 +26,7 @@ class PartitionError(ValueError):
 
 
 def partition(prompt_ids: np.ndarray, chat_format: ChatFormat) -> tuple[np.ndarray, np.ndarray]:
-    """Return the source and the turn of every token of a prompt.
+    """Find the source and the turn of every token of a prompt.
 
     Conventions:
     - The tokens that open and close a message belong to the message.
@@ -39,6 +41,16 @@ def partition(prompt_ids: np.ndarray, chat_format: ChatFormat) -> tuple[np.ndarr
     Turns count the agent's model calls from 0. An own message has the turn that wrote
     it, a tool response the turn it answers, and P has turn -1. An error message of the
     harness that precedes the agent's first own message also has turn -1.
+
+    Args:
+        prompt_ids: The token ids of the prompt.
+        chat_format: The chat format of the model.
+
+    Returns:
+        The source and the turn of every token.
+
+    Raises:
+        PartitionError: If the prompt does not have the structure of an agent context.
     """
     prompt_ids = np.asarray(prompt_ids)
     starts = np.flatnonzero(prompt_ids == chat_format.start)
@@ -91,6 +103,14 @@ def harness_messages(
     as tool responses in the partition, because the agent has to react to them in the same
     way, and the mark allows results to be reported without them. An error that a tool
     returns is a tool response and is not marked.
+
+    Args:
+        prompt_ids: The token ids of the prompt.
+        source: The source of every token, from `partition`.
+        chat_format: The chat format of the model.
+
+    Returns:
+        A mask over the prompt.
     """
     prompt_ids = np.asarray(prompt_ids)
     marked = np.zeros(len(prompt_ids), dtype=bool)
@@ -105,13 +125,27 @@ def harness_messages(
 
 
 def count_turns(turn: np.ndarray) -> int:
-    """The number of the agent's turns in a context."""
+    """Count the agent's turns in a context.
+
+    Args:
+        turn: The turn of every token, from `partition`.
+
+    Returns:
+        The number of turns.
+    """
     return int(turn.max()) + 1 if len(turn) else 0
 
 
 def count_message_turns(messages: list[dict], empty_messages: bool = False) -> int:
-    """The number of the agent's turns in the messages of a chat request. `empty_messages`
-    tells whether the template renders messages without text and tool calls."""
+    """Count the agent's turns in the messages of a chat request.
+
+    Args:
+        messages: The messages.
+        empty_messages: Whether the template renders messages without text and tool calls.
+
+    Returns:
+        The number of turns.
+    """
     turns, previous_own = 0, False
     for message in messages:
         own = message["role"] == "assistant"

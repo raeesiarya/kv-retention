@@ -1,4 +1,4 @@
-"""SWE-bench Verified with mini-swe-agent. https://www.swebench.com"""
+"""SWE-bench Verified with mini-swe-agent. See https://www.swebench.com."""
 
 import json
 from pathlib import Path
@@ -13,12 +13,21 @@ EXPORT = paths.ROOT / "scripts" / "export_swebench.py"
 
 
 class SweBench(Benchmark):
+    """Fix issues in Python repositories, with a shell."""
+
     name = "swebench"
-    description = "SWE-bench Verified: fix issues in Python repositories, with a shell"
     requirements = ("docker",)
     evaluation_requirements = ("docker",)
 
     def prepare(self, job: Job) -> Path:
+        """Export the tasks once, for all runs.
+
+        Args:
+            job: The benchmark with one model.
+
+        Returns:
+            The file with the text of every task.
+        """
         tasks = job.downloads / "swebench-verified.jsonl"
         if not tasks.exists():
             command = ["uv", "run", "--no-project", "--with", "datasets", "python"]
@@ -26,6 +35,12 @@ class SweBench(Benchmark):
         return tasks
 
     def record(self, job: Job, tasks: Path) -> None:
+        """Run mini-swe-agent, which skips the tasks that are done.
+
+        Args:
+            job: The benchmark with one model.
+            tasks: The file from `prepare`. The agent loads the tasks itself.
+        """
         command = ["uvx", "--from", AGENT, "--with", "datasets", "mini-extra", "swebench"]
         command += ["--subset", "verified", "--split", "test"]
         # The tasks are sorted by repository, so the first ones would be one repository.
@@ -37,6 +52,14 @@ class SweBench(Benchmark):
         job.runner.run(f"record-{self.name}-{job.model.label}", command)
 
     def evaluate(self, job: Job) -> dict[str, dict]:
+        """Run the official evaluation, in Docker.
+
+        Args:
+            job: The benchmark with one model.
+
+        Returns:
+            The outcome of every task, see `read_report`. Empty in a dry run.
+        """
         command = ["uvx", "--from", HARNESS, "python", "-m", "swebench.harness.run_evaluation"]
         command += ["--dataset_name", "SWE-bench/SWE-bench_Verified", "--split", "test"]
         command += ["--predictions_path", str(job.agent / "preds.json")]
@@ -51,7 +74,15 @@ class SweBench(Benchmark):
 
 
 def read_report(report: Path) -> dict[str, dict]:
-    """`success` is None if the harness failed to evaluate the patch."""
+    """Read the outcomes from the report of the official evaluation.
+
+    Args:
+        report: The JSON file that the evaluation wrote.
+
+    Returns:
+        For every task id `success` and `status`. `success` is None if the harness failed to
+        evaluate the patch.
+    """
     data = json.loads(report.read_text(encoding="utf-8"))
     outcomes = {}
     for key, success in (

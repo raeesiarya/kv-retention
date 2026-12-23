@@ -16,6 +16,14 @@ from kv_retention.trajectories.store import Trajectory, load_trajectory, traject
 
 
 def problems(trajectory: Trajectory) -> list[str]:
+    """Find what is wrong with a trajectory.
+
+    Args:
+        trajectory: The recorded task.
+
+    Returns:
+        One phrase per problem. A trajectory without any can be measured.
+    """
     found = []
     if trajectory.task_id.startswith("unmatched-"):
         found.append("belongs to no task")
@@ -31,6 +39,14 @@ def problems(trajectory: Trajectory) -> list[str]:
 
 
 def main(arguments: list[str] | None = None) -> None:
+    """Print the problems and the size of a recorded run.
+
+    Args:
+        arguments: The options. Those of the process if None.
+
+    Raises:
+        SystemExit: Always, with status 1 if there are problems or no trajectories.
+    """
     parser = argparse.ArgumentParser(
         prog="kv-retention check", description="Check recorded trajectories."
     )

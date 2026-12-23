@@ -1,5 +1,8 @@
-"""The command `kv-retention`. Every command is the `main` of one module, which is only
-imported when it is used: most of them need no torch."""
+"""The command `kv-retention`.
+
+Every command is the `main` of one module, which is only imported when it is used: most of
+them need no torch.
+"""
 
 import importlib
 import sys
@@ -20,6 +23,11 @@ COMMANDS = {
 
 
 def usage() -> str:
+    """Return the help text, with one line per command.
+
+    Returns:
+        The text, without a line break at the end.
+    """
     lines = [f"  {name:10}{text}" for name, (_, text) in COMMANDS.items()]
     return "\n".join(
         [
@@ -35,6 +43,14 @@ def usage() -> str:
 
 
 def main(arguments: list[str] | None = None) -> None:
+    """Run the command that the first argument names.
+
+    Args:
+        arguments: The command and its options. The arguments of the process if None.
+
+    Raises:
+        SystemExit: If the command is unknown, or if it needs a package that is not installed.
+    """
     arguments = sys.argv[1:] if arguments is None else arguments
     if not arguments or arguments[0] in ("-h", "--help"):
         print(usage())

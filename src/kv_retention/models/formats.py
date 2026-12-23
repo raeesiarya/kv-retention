@@ -48,6 +48,8 @@ class ChatFormat:
 
 @dataclass(frozen=True)
 class Format:
+    """A format as text, without the token ids of a tokenizer."""
+
     start: str
     prefix: str  # what the template adds for the output of the model
     parse: Parser
@@ -57,12 +59,41 @@ class Format:
     thinks: bool = False
 
     def read(self, tokenizer) -> ChatFormat:
-        """The format with the token ids of this tokenizer."""
+        """Find the token ids of the format.
+
+        Args:
+            tokenizer: The tokenizer of the model, with its chat template.
+
+        Returns:
+            The format with the token ids of this tokenizer.
+
+        Raises:
+            FormatError: If the tokenizer or its template does not have this format.
+        """
 
         def encode(text: str) -> list[int]:
+            """Tokenize a text without adding special tokens.
+
+            Args:
+                text: The text.
+
+            Returns:
+                The token ids.
+            """
             return tokenizer.encode(text, add_special_tokens=False)
 
         def single(text: str) -> int:
+            """Tokenize a text that has to be one token.
+
+            Args:
+                text: The text.
+
+            Returns:
+                The token id.
+
+            Raises:
+                FormatError: If the text is not exactly one token.
+            """
             ids = encode(text)
             if len(ids) != 1:
                 raise FormatError(f"{text!r} is {len(ids)} tokens in this tokenizer, not one")
@@ -80,7 +111,7 @@ class Format:
             # The last token can include the beginning of the response, so only the tokens
             # that are the same before any response belong to the opening.
             variants = [encode(self.tool_response + after) for after in ("x", "\n", "\n\n", "  x")]
-            opening = tuple(os.path.commonprefix(variants))
+            opening = tuple(os.path.commonprefix(variants))  # noqa: RUF071, these are no paths
         return ChatFormat(
             start=single(self.start),
             user=single("user"),
@@ -95,7 +126,14 @@ class Format:
 
 
 def parse_hermes(text: str) -> tuple[list | None, str]:
-    """<tool_call>{"name": ..., "arguments": {...}}</tool_call>"""
+    """Read calls of the form <tool_call>{"name": ..., "arguments": {...}}</tool_call>.
+
+    Args:
+        text: The output, without its reasoning.
+
+    Returns:
+        The calls and the text, see `Parser`.
+    """
     calls = []
     for body in re.findall(r"<tool_call>(.*?)(?:</tool_call>|$)", text, re.DOTALL):
         try:
@@ -107,8 +145,17 @@ def parse_hermes(text: str) -> tuple[list | None, str]:
 
 
 def parse_harmony(text: str) -> tuple[list | None, str]:
-    """Messages of the form header<|message|>body<|end|>, where the header names the
-    recipient of a tool call or the channel. The first header has no <|start|>."""
+    """Read messages of the form header<|message|>body<|end|>.
+
+    The header names the recipient of a tool call or the channel. The first header has no
+    <|start|>.
+
+    Args:
+        text: The output.
+
+    Returns:
+        The calls and the text of the final channel, see `Parser`.
+    """
     calls, answer = [], ""
     for message in text.split("<|start|>"):
         header, separator, rest = message.partition("<|message|>")

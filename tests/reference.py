@@ -1,5 +1,6 @@
-"""The caches of the conditions, computed with `transformers`: a reference for the programs that
-AKV gets, which itself needs CUDA.
+"""The caches of the conditions, computed with `transformers`.
+
+This is a reference for the programs that AKV gets, which itself needs CUDA.
 
 The cache of a token in U is the one a forward pass over the tokens of U alone gives, if these
 keep their original positions. The other tokens do not have to be processed and masked.
@@ -26,12 +27,31 @@ from transformers.integrations.sdpa_attention import repeat_kv, sdpa_attention_f
 from transformers.masking_utils import AttentionMaskInterface, sdpa_mask
 
 from kv_retention.cache.conditions import Condition
+from tests.context import INDEX
 
 NAME = "kv_retention"
 CHUNK = 1024  # tokens per forward pass
 
 
 def attention(module, query, key, value, attention_mask, scaling=None, s_aux=None, **kwargs):
+    """Compute the attention of a layer, with the sinks of gpt-oss as one more key.
+
+    Args:
+        module: The layer.
+        query: The queries.
+        key: The keys, with those of the cache.
+        value: The values, with those of the cache.
+        attention_mask: True where a token attends to a key. None for the usual causal mask.
+        scaling: The factor of the logits.
+        s_aux: The logit of the sink of every head, or None for models without sinks.
+        **kwargs: Other arguments of `transformers`.
+
+    Returns:
+        The output of the layer, and None instead of the weights.
+
+    Raises:
+        ValueError: If there are cached tokens and no mask.
+    """
     if s_aux is None:
         return sdpa_attention_forward(
             module, query, key, value, attention_mask, scaling=scaling, **kwargs
@@ -66,6 +86,14 @@ class State:
     """A KV cache with the original position of every entry, and the logits after it."""
 
     def __init__(self, model) -> None:
+        """Create an empty cache.
+
+        Args:
+            model: The model, loaded with the attention `NAME`.
+
+        Raises:
+            ValueError: If the model has another attention.
+        """
         if model.config._attn_implementation != NAME:
             raise ValueError(f"load the model with attn_implementation={NAME!r}")
         self.model = model
@@ -78,8 +106,14 @@ class State:
 
     @torch.inference_mode()
     def append(self, ids, positions) -> None:
-        """Process tokens at their original positions. They attend to the whole cache and to
-        each other."""
+        """Process tokens at their original positions.
+
+        They attend to the whole cache and to each other.
+
+        Args:
+            ids: The token ids.
+            positions: The position of every token.
+        """
         ids = torch.as_tensor(ids, dtype=torch.long)
         positions = torch.as_tensor(positions, dtype=torch.long)
         for start in range(0, len(ids), CHUNK):
@@ -100,7 +134,14 @@ class State:
             self.logits = output.logits[0, -1].float()
 
     def select(self, keep: np.ndarray) -> "State":
-        """A new state with the entries where the mask `keep` is true: the drop operation."""
+        """Create a state with some of the entries: the drop operation.
+
+        Args:
+            keep: The mask of the entries to keep.
+
+        Returns:
+            The new state, which has no logits.
+        """
         index = torch.as_tensor(np.flatnonzero(keep))
         selected = State(self.model)
         for i, layer in enumerate(self.cache.layers):
@@ -111,7 +152,16 @@ class State:
 
 
 def _history_state(model, prompt_ids: np.ndarray, condition: Condition) -> tuple[State, np.ndarray]:
-    """The cache of the history, and the indices of the tokens it holds."""
+    """Compute the cache of the history.
+
+    Args:
+        model: The model, loaded with the attention `NAME`.
+        prompt_ids: The token ids of the prompt.
+        condition: The condition.
+
+    Returns:
+        The state, and the indices of the tokens it holds.
+    """
     positions = condition.token_positions()
     history = np.flatnonzero(condition.computed_with)
     state = State(model)
@@ -136,8 +186,20 @@ def _history_state(model, prompt_ids: np.ndarray, condition: Condition) -> tuple
 def condition_states(
     model, prompt_ids: np.ndarray, newest: np.ndarray, conditions: list[Condition]
 ) -> Iterator[tuple[Condition, State]]:
-    """The state of the model at the start of the output, under every condition. `newest` is
-    the mask of N_t."""
+    """Compute the state of the model at the start of the output, under every condition.
+
+    Args:
+        model: The model, loaded with the attention `NAME`.
+        prompt_ids: The token ids of the prompt.
+        newest: The mask of N_t.
+        conditions: The conditions.
+
+    Yields:
+        Each condition with its state.
+
+    Raises:
+        ValueError: If the sets of a condition do not fit together.
+    """
     new = np.flatnonzero(newest)
     for condition in conditions:
         if (condition.visible & ~newest & ~condition.computed_with).any():
@@ -148,3 +210,27 @@ def condition_states(
         state = base.select(condition.visible[history])
         state.append(prompt_ids[new], condition.token_positions()[new])
         yield condition, state
+
+
+def forward(model, prompt_ids, allowed):
+    """Process the whole context `SOURCE` in one pass with an explicit mask.
+
+    Args:
+        model: The model, loaded with the attention `NAME`.
+        prompt_ids: The token ids of the prompt.
+        allowed: A matrix that says which token attends to which.
+
+    Returns:
+        The cache of all tokens, and the logits after the last one.
+    """
+    window = model.config.sliding_window or len(INDEX)
+    near = INDEX[None, :] > INDEX[:, None] - window
+    masks = {"full_attention": allowed, "sliding_attention": allowed & near}
+    cache = DynamicCache()
+    with torch.inference_mode():
+        output = model(
+            input_ids=torch.as_tensor(prompt_ids, dtype=torch.long)[None],
+            attention_mask={k: torch.from_numpy(m)[None, None] for k, m in masks.items()},
+            cache=cache,
+        )
+    return cache, output.logits[0, -1].float()

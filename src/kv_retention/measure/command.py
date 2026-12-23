@@ -20,6 +20,11 @@ from kv_retention.trajectories.recording import read_recording
 
 
 def main(arguments: list[str] | None = None) -> None:
+    """Measure a recorded run with the server at `--server`.
+
+    Args:
+        arguments: The options. Those of the process if None.
+    """
     parser = argparse.ArgumentParser(
         prog="kv-retention measure", description="Measure all steps of recorded trajectories."
     )

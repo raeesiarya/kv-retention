@@ -47,13 +47,37 @@ RIGHT = {
     "raw": {"new": False, "text": False, "kv": False, "full": True},
     "latent": {"new": False, "text": False, "full": True},
 }
-ITEMS = (
-    "anchor basket candle drum engine feather garden hammer island jacket kettle ladder "
-    "mirror needle orange pencil"
-).split()
+ITEMS = [
+    "anchor",
+    "basket",
+    "candle",
+    "drum",
+    "engine",
+    "feather",
+    "garden",
+    "hammer",
+    "island",
+    "jacket",
+    "kettle",
+    "ladder",
+    "mirror",
+    "needle",
+    "orange",
+    "pencil",
+]
 
 
 def _tool(name: str, description: str, argument: str) -> dict:
+    """Describe a tool with one string argument, as in a chat request.
+
+    Args:
+        name: The name of the tool.
+        description: What the tool does.
+        argument: The name of its argument.
+
+    Returns:
+        The entry for the list `tools`.
+    """
     properties = {argument: {"type": "string"}}
     parameters = {"type": "object", "properties": properties, "required": [argument]}
     function = {"name": name, "description": description, "parameters": parameters}
@@ -74,6 +98,8 @@ TASK = (
 
 @dataclass(frozen=True)
 class KnownTask:
+    """The messages of a constructed task, and the code that the agent has to submit."""
+
     design: str
     messages: list[dict]
     code: str
@@ -82,8 +108,21 @@ class KnownTask:
 def make_task(
     design: str, random: np.random.Generator, items: int = 8, depth: int = 1
 ) -> KnownTask:
-    """`depth` puts pages without content after the first one, so that it is the depth-th
-    latest old tool response."""
+    """Construct a task at random.
+
+    Args:
+        design: A key of `RIGHT`.
+        random: Chooses the items, the codes and the item that is asked for.
+        items: The number of items in the table.
+        depth: Puts pages without content after the first one, so that it is the depth-th latest
+            old tool response.
+
+    Returns:
+        The task.
+
+    Raises:
+        ValueError: If the design is unknown.
+    """
     names = random.choice(ITEMS, size=items, replace=False)
     codes = random.choice(np.arange(1000, 10_000), size=items, replace=False)
     table = "\n".join(f"{name}: {code}" for name, code in zip(names, codes, strict=True))
@@ -108,11 +147,29 @@ def make_task(
         raise ValueError(f"unknown design: {design}")
 
     def call(page: str, text: str) -> dict:
+        """Write a message of the agent that opens a page.
+
+        Args:
+            page: The page to open.
+            text: What the agent writes before the call.
+
+        Returns:
+            The assistant message.
+        """
         function = {"name": "open_page", "arguments": {"page": page}}
         tool_call = {"id": f"call_{page}", "type": "function", "function": function}
         return {"role": "assistant", "content": text, "tool_calls": [tool_call]}
 
     def response(page: str, text: str) -> dict:
+        """Write the tool response with the content of a page.
+
+        Args:
+            page: The page that was opened.
+            text: Its content.
+
+        Returns:
+            The tool message.
+        """
         message = {"role": "tool", "tool_call_id": f"call_{page}", "content": text}
         return message | {"name": "open_page"}
 
@@ -128,6 +185,16 @@ def make_task(
 
 
 def as_call(task: KnownTask, tokenizer, settings: Model) -> ModelCall:
+    """Render a task as if it had been recorded.
+
+    Args:
+        task: The task.
+        tokenizer: The tokenizer of the model, with its chat template.
+        settings: The settings of the model.
+
+    Returns:
+        A model call with the token ids and their partition, and without an output.
+    """
     text = tokenizer.apply_chat_template(
         task.messages, tools=TOOLS, add_generation_prompt=True, tokenize=False
     )
@@ -145,10 +212,20 @@ def check_known_answers(
     tasks: int = 25,
     seed: int = 0,
 ) -> dict:
-    """How often each condition submits the right code.
+    """Measure how often each condition submits the right code.
 
-    `sample(call, conditions, name)` returns the actions of every condition. The raw task is
-    also run at every known depth.
+    The raw task is also run at every known depth.
+
+    Args:
+        sample: `sample(call, conditions, name)` returns the actions of every condition.
+        tokenizer: The tokenizer of the model.
+        settings: The settings of the model.
+        tasks: The number of tasks per design.
+        seed: The seed of the tasks.
+
+    Returns:
+        For every design the number of `draws`, the share that is `right` by condition, and
+        whether the right answer is `expected`.
     """
     random = np.random.default_rng([seed, 2])
     variants = [(design, design, 1) for design in RIGHT]
@@ -181,12 +258,29 @@ def check_known_answers(
 
 
 def _submits(action, code: str) -> bool:
+    """Check whether an action submits a code, and does nothing else.
+
+    Args:
+        action: The action.
+        code: The right code.
+
+    Returns:
+        Whether the only call of the action is `submit` with this code.
+    """
     if action.kind != "call" or len(action.content) != 1 or action.content[0][0] != "submit":
         return False
     return action.content[0][1] == normalize_arguments({"code": code})
 
 
 def main(arguments: list[str] | None = None) -> None:
+    """Run the known tasks in AKV, and write and print the result.
+
+    Args:
+        arguments: The options. Those of the process if None.
+
+    Raises:
+        ValueError: If the server runs another model.
+    """
     parser = argparse.ArgumentParser(
         prog="kv-retention known", description="Run tasks whose answer is known, in AKV."
     )
@@ -208,6 +302,16 @@ def main(arguments: list[str] | None = None) -> None:
         raise ValueError(f"the server runs {server.model()}")
 
     def sample(call, conditions, label):
+        """Draw the actions of a step from the server.
+
+        Args:
+            call: The step.
+            conditions: The conditions to measure.
+            label: The name of the step, which is not used here.
+
+        Returns:
+            The actions of every condition, by its name.
+        """
         sampled = sample_step(
             server,
             tokenizer,

@@ -1,6 +1,7 @@
-"""BrowseComp-Plus with its own agents and retriever. https://github.com/texttron/BrowseComp-Plus
+"""BrowseComp-Plus with its own agents and retriever.
 
 The answers are not evaluated, since the official judge is a model that needs a large GPU.
+See https://github.com/texttron/BrowseComp-Plus.
 """
 
 import random
@@ -24,14 +25,28 @@ EXACT_ANSWER = re.compile(
 
 
 def exact_answer(text: str) -> str:
-    """The field "Exact Answer" that the prompt asks for, or the whole text without it."""
+    """Read the field "Exact Answer" that the prompt asks for.
+
+    Args:
+        text: The final answer of the agent.
+
+    Returns:
+        The last such field, or the whole text without one, normalized.
+    """
     fields = EXACT_ANSWER.findall(text)
     return normalize_answer(fields[-1] if fields and fields[-1].strip() else text)
 
 
 def choose_queries(path: Path, out: Path, tasks: int | None) -> None:
-    """A random part of the queries. More tasks contain the ones of fewer tasks, as with the
-    --shuffle of mini-swe-agent."""
+    """Write a random part of the queries to a file.
+
+    More tasks contain the ones of fewer tasks, as with the --shuffle of mini-swe-agent.
+
+    Args:
+        path: The file with all queries, one per line.
+        out: The file to write.
+        tasks: The number of queries, or None for all.
+    """
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     random.Random(42).shuffle(lines)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -39,13 +54,21 @@ def choose_queries(path: Path, out: Path, tasks: int | None) -> None:
 
 
 class BrowseComp(Benchmark):
+    """Answer hard questions by searching a fixed corpus."""
+
     name = "browsecomp"
-    description = "BrowseComp-Plus: answer hard questions by searching a fixed corpus"
     requirements = ("java", "submodule:BrowseComp-Plus")
     answers = staticmethod(exact_answer)
 
     def prepare(self, job: Job) -> Path:
-        """The queries and the index, from the sources that BrowseComp-Plus names."""
+        """Download the queries and the index, from the sources that BrowseComp-Plus names.
+
+        Args:
+            job: The benchmark with one model.
+
+        Returns:
+            The file with the chosen queries.
+        """
         if not QUERIES.exists():
             part = QUERIES.with_suffix(".part")  # an interrupted download leaves no queries
             script = str(SOURCE / "scripts_build_index" / "decrypt_dataset.py")
@@ -64,6 +87,12 @@ class BrowseComp(Benchmark):
         return queries
 
     def record(self, job: Job, tasks: Path) -> None:
+        """Run the agent of BrowseComp-Plus that fits the model.
+
+        Args:
+            job: The benchmark with one model.
+            tasks: The file from `prepare`.
+        """
         name = f"record-{self.name}-{job.model.label}"
         if job.model.format == "harmony":
             # The agent for gpt-oss, which searches by itself and uses the Responses API.

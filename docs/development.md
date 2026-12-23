@@ -4,10 +4,11 @@
 uv run ruff check . && uv run ruff format --check .
 uv run pytest                                  # without torch, skips the tests that need it
 uv run --extra gpu pytest                      # all of them, on the CPU
+uv run pytest --cov                            # with the coverage
 uv run --group agents pytest -m local_model    # real agents with a 0.5B model, no CUDA
 ```
 
-No test needs a GPU. The servers are replaced by stand-ins, and the programs for AKV are compiled and checked by the code of AKV. `tests/replay/reference.py` computes the same caches with transformers, to check that the programs mean what they should.
+No test needs a GPU. The servers are replaced by stand-ins, and the programs for AKV are compiled and checked by the code of AKV. `tests/reference.py` computes the same caches with transformers, to check that the programs mean what they should.
 
 ```
 src/kv_retention/
@@ -24,9 +25,13 @@ src/kv_retention/
   cache/          the conditions
   actions/        when two outputs are the same action
   analysis/       reports, summary and figures
+tests/            one directory per directory of src/kv_retention, with the shared code on top
 configs/models/   one file per model
+scripts/          the runs of the paper
 third_party/      external repositories, pinned as git submodules
 ```
+
+Every pull request runs the same checks. The settings of ruff are in `ruff.toml`. Every function has a docstring in the Google style, also private and nested ones and the tests, with `Args`, `Returns`, `Yields` and `Raises` where they apply.
 
 ## External code
 

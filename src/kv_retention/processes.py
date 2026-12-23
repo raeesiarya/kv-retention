@@ -8,19 +8,35 @@ import subprocess
 import sys
 import time
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from kv_retention import paths
 
 
 def own_command(name: str, *arguments) -> list[str]:
-    """A command of this package, `kv-retention NAME ...`, in the same environment."""
+    """Build a command of this package, which runs in the same environment.
+
+    Args:
+        name: The command, as in `kv-retention NAME`.
+        *arguments: Its arguments, which are converted to strings.
+
+    Returns:
+        The command as a list for `subprocess`.
+    """
     return [sys.executable, "-m", "kv_retention", name, *map(str, arguments)]
 
 
 def readable(command: list[str], cwd: Path) -> str:
-    """The command as one would type it in the repository."""
+    """Write a command as one would type it in the repository.
+
+    Args:
+        command: The command as a list.
+        cwd: The directory it runs in.
+
+    Returns:
+        One line for the shell, with a `cd` if `cwd` is not the repository.
+    """
     own = own_command("")[:-1]
     if command[: len(own)] == own:
         command = ["kv-retention", *command[len(own) :]]
@@ -34,12 +50,28 @@ class RunError(RuntimeError):
 
 
 def _port_is_open(port: int) -> bool:
+    """Check whether something listens on a port of this machine.
+
+    Args:
+        port: The port.
+
+    Returns:
+        Whether a connection is accepted.
+    """
     with socket.socket() as connection:
         connection.settimeout(1)
         return connection.connect_ex(("127.0.0.1", port)) == 0
 
 
 def _answers(url: str) -> bool:
+    """Check whether a server answers a request without an error.
+
+    Args:
+        url: The address to request.
+
+    Returns:
+        Whether it does.
+    """
     try:
         with urllib.request.urlopen(url, timeout=10):
             return True
@@ -48,11 +80,31 @@ def _answers(url: str) -> bool:
 
 
 def _end_of(log: Path, lines: int = 15) -> str:
+    """Read the end of a log file.
+
+    Args:
+        log: The file.
+        lines: The number of lines.
+
+    Returns:
+        The last lines.
+    """
     return "\n".join(log.read_text(errors="replace").splitlines()[-lines:])
 
 
 def _start(command: list[str], log: Path, cwd: Path) -> subprocess.Popen:
-    """In a process group of its own, so that the whole program can be stopped."""
+    """Start a program with its output in a log file.
+
+    It gets a process group of its own, so that the whole program can be stopped.
+
+    Args:
+        command: The command as a list.
+        log: The log file, which is continued if it exists.
+        cwd: The directory the program runs in.
+
+    Returns:
+        The running process.
+    """
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("ab") as stream:
         return subprocess.Popen(
@@ -67,15 +119,21 @@ def _start(command: list[str], log: Path, cwd: Path) -> subprocess.Popen:
 
 
 def _stop(process: subprocess.Popen, patience: float = 60) -> None:
+    """Stop a program and all processes it started.
+
+    SIGKILL follows if SIGTERM takes too long.
+
+    Args:
+        process: The process from `_start`.
+        patience: Seconds to wait after each signal.
+    """
     for sign in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(process.pid, sign)
         except (ProcessLookupError, PermissionError):  # the group is gone
             break
-        try:
+        with suppress(subprocess.TimeoutExpired):
             process.wait(patience)
-        except subprocess.TimeoutExpired:
-            pass
     process.wait()
 
 
@@ -83,26 +141,61 @@ class Runner:
     """Runs programs with their output in log files, or only prints them."""
 
     def __init__(self, logs: Path, dry: bool = False, timeout: float = 7200, poll: float = 1):
+        """Create a runner without any programs.
+
+        Args:
+            logs: Directory of the log files.
+            dry: Whether to print the commands and run nothing.
+            timeout: Seconds that a server may take to start.
+            poll: Seconds between two looks at the programs.
+        """
         self.logs, self.dry, self.timeout, self.poll = logs, dry, timeout, poll
         self.servers: dict[str, tuple[subprocess.Popen, Path]] = {}
 
     def _show(self, command: list[str], log: Path, cwd: Path) -> None:
+        """Print what is started: the command in a dry run, and otherwise its log file.
+
+        Args:
+            command: The command as a list.
+            log: Its log file.
+            cwd: The directory it runs in.
+        """
         if self.dry:
             print(f"\n# {log.stem}\n{readable(command, cwd)}")
         else:
             print(f"{time.strftime('%H:%M:%S')} {log.stem}  (output in {log})", flush=True)
 
     def _check_servers(self) -> None:
+        """Check that all servers still run.
+
+        Raises:
+            RunError: If one has stopped.
+        """
         for name, (process, log) in self.servers.items():
             if process.poll() is not None:
                 raise RunError(f"the server {name} stopped. The end of {log}:\n{_end_of(log)}")
 
     def run(self, name: str, command: list[str], cwd: Path | None = None) -> None:
+        """Run one program and wait for it, see `run_all`.
+
+        Args:
+            name: The name of the log file.
+            command: The command as a list.
+            cwd: The directory it runs in. The repository if None.
+        """
         self.run_all({name: command}, cwd)
 
     def run_all(self, commands: dict[str, list[str]], cwd: Path | None = None) -> None:
-        """Run programs at the same time. Raises if one fails, or if a server stops while they
-        run: the agents would go on to the next task without a model."""
+        """Run programs at the same time and wait for all of them.
+
+        Args:
+            commands: The commands by name. The name is also that of the log file.
+            cwd: The directory they run in. The repository if None.
+
+        Raises:
+            RunError: If a program fails, or if a server stops while they run: the agents would go
+                on to the next task without a model.
+        """
         cwd = cwd or paths.ROOT
         logs = {name: self.logs / f"{name}.log" for name in commands}
         for name, command in commands.items():
@@ -124,6 +217,15 @@ class Runner:
 
     @staticmethod
     def _check_programs(processes: dict[str, subprocess.Popen], logs: dict[str, Path]) -> None:
+        """Check that no program has failed. Those that still run are fine.
+
+        Args:
+            processes: The programs by name.
+            logs: Their log files by name.
+
+        Raises:
+            RunError: If one has failed.
+        """
         for name, process in processes.items():
             if process.poll():
                 raise RunError(f"{name} failed. The end of {logs[name]}:\n{_end_of(logs[name])}")
@@ -137,8 +239,22 @@ class Runner:
         path: str | None = None,
         cwd: Path | None = None,
     ):
-        """A server that runs inside of the `with`. It is ready when `path` answers, or
-        without one when the port is open."""
+        """Run a server inside of the `with`.
+
+        Args:
+            name: The name of the log file.
+            command: The command as a list.
+            port: The port the server listens on.
+            path: The server is ready when this path answers. Without one it is ready when the
+                port is open.
+            cwd: The directory it runs in. The repository if None.
+
+        Yields:
+            Nothing, once the server is ready.
+
+        Raises:
+            RunError: If the port is in use, or if the server stops or does not start in time.
+        """
         log, cwd = self.logs / f"{name}.log", cwd or paths.ROOT
         self._show(command, log, cwd)
         if self.dry:

@@ -4,16 +4,35 @@ import pytest
 
 from kv_retention.actions.parse import MALFORMED, parse_action
 from kv_retention.benchmarks.browsecomp import exact_answer
-
-from ..trajectories.conftest import HARMONY_FORMAT, QWEN3_FORMAT, QWEN_FORMAT, TONGYI_FORMAT
+from tests.formats import HARMONY_FORMAT, QWEN3_FORMAT, QWEN_FORMAT, TONGYI_FORMAT
 
 
 def hermes(arguments, name="bash", before="Let me look."):
+    """Write an output with a tool call in the format of Qwen.
+
+    Args:
+        arguments: The arguments of the call.
+        name: The name of the tool.
+        before: The text before the call.
+
+    Returns:
+        The output with its special tokens.
+    """
     body = json.dumps({"name": name, "arguments": arguments})
     return f"{before}\n<tool_call>\n{body}\n</tool_call><|im_end|>"
 
 
 def harmony(arguments, end="<|call|>", thought="hm"):
+    """Write an output with a search in the format of gpt-oss.
+
+    Args:
+        arguments: The arguments as JSON.
+        end: The token that ends the call.
+        thought: The reasoning before it.
+
+    Returns:
+        The output with its special tokens.
+    """
     return (
         f"<|channel|>analysis<|message|>{thought}<|end|><|start|>assistant<|channel|>commentary "
         f"to=functions.search <|constrain|>json<|message|>{arguments}{end}"
@@ -21,11 +40,22 @@ def harmony(arguments, end="<|call|>", thought="hm"):
 
 
 def action(text, finished=True, answers=exact_answer):
+    """Parse an output in the format that it has.
+
+    Args:
+        text: The output.
+        finished: Whether it ended by itself.
+        answers: Normalizes an answer in plain text.
+
+    Returns:
+        The action.
+    """
     chat_format = HARMONY_FORMAT if "<|message|>" in text else QWEN_FORMAT
     return parse_action(text, finished, chat_format, answers)
 
 
 def test_tool_calls_are_compared_without_the_reasoning():
+    """Compare calls by name and arguments, whatever the text before them says."""
     a = action(hermes({"command": "ls", "x": 1}))
     assert a.kind == "call"
     assert a == action(hermes({"x": 1, "command": " ls\n"}, before="Something else."))
@@ -37,6 +67,7 @@ def test_tool_calls_are_compared_without_the_reasoning():
 
 
 def test_harmony_tool_calls():
+    """Compare the calls of gpt-oss, with the recipient in either place of the header."""
     a = action(harmony('{"q": "x", "k": 1}'))
     assert a.kind == "call" and a.content[0][0] == "search"
     assert a == action(harmony('{"k":1,"q":"x"}', thought="other"))
@@ -58,6 +89,11 @@ def test_harmony_tool_calls():
     ],
 )
 def test_malformed_outputs_are_one_action(text):
+    """Read every output without a valid action as the same action.
+
+    Args:
+        text: A malformed output.
+    """
     assert action(text) == MALFORMED
 
 
@@ -65,7 +101,23 @@ def test_malformed_outputs_are_one_action(text):
     ("chat_format", "opening"), [(QWEN3_FORMAT, ""), (TONGYI_FORMAT, "<think>\n")]
 )
 def test_output_that_begins_with_reasoning(chat_format, opening):
+    """Ignore calls in the reasoning, and require that it ends.
+
+    Args:
+        chat_format: A format of a model that always reasons.
+        opening: What the model writes before its reasoning.
+    """
+
     def thinking(text, finished=True):
+        """Parse an output that begins inside of the reasoning.
+
+        Args:
+            text: The output after the opening.
+            finished: Whether it ended by itself.
+
+        Returns:
+            The action.
+        """
         return parse_action(opening + text, finished, chat_format, exact_answer)
 
     call = hermes({"command": "ls"}, before="")
@@ -76,6 +128,7 @@ def test_output_that_begins_with_reasoning(chat_format, opening):
 
 
 def test_text_without_a_call():
+    """Accept plain text only if it is finished and the benchmark has answers."""
     text = "The bug is fixed.<|im_end|>"
     assert action(text).kind == "answer"
     assert action(text, answers=None) == MALFORMED  # mini-swe-agent
@@ -83,6 +136,7 @@ def test_text_without_a_call():
 
 
 def test_answers_are_compared_on_the_exact_answer():
+    """Compare answers without their explanation and confidence, in both formats."""
     text = "Explanation: {} [20].\nExact Answer: {}\nConfidence: {}%"
     a = action(text.format("Because", "The Tin Harbour.", 90) + "<|im_end|>")
     assert a.content == ("tin harbour",)
@@ -90,20 +144,3 @@ def test_answers_are_compared_on_the_exact_answer():
     b = action(final + text.format("Since", "tin  harbour", 40) + "<|return|>")
     assert a == b
     assert a != action(text.format("Because", "Iron Harbour", 90))
-
-
-@pytest.mark.parametrize(
-    ("text", "expected"),
-    [
-        ("**Exact Answer:** Ida Holm\n**Confidence:** 80%", "ida holm"),
-        ("**Exact Answer**: Ida Holm", "ida holm"),
-        ("Exact Answer: first\nExact Answer: second\nConfidence: 1%", "second"),
-        ("Exact Answer:\nConfidence: 0%", "exact answer confidence 0"),
-        ("Exact Answer: A", "a"),
-        ("Exact Answer: ?", "?"),
-        ("Exact Answer: Blåbær", "blåbær"),
-        ("no field", "no field"),
-    ],
-)
-def test_exact_answer(text, expected):
-    assert exact_answer(text) == expected

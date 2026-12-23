@@ -1,8 +1,7 @@
-"""The estimators and the calibration quantities, with bootstrap intervals over
-trajectories. Needs numpy only.
+"""The estimators and the calibration quantities, with bootstrap intervals over trajectories.
 
 The results compare the distributions of the action under two conditions, from independent
-draws.
+draws. Needs numpy only.
 
 Every estimate is a function of sums over steps. The bootstrap resamples whole
 trajectories, because the steps of one trajectory are not independent, and only has to
@@ -25,15 +24,31 @@ PARTS = {
 
 
 def matches(a: list, b: list) -> float:
-    """How often two different draws give the same action: an unbiased estimate of the sum of
-    p(x) q(x) over all actions x. Pairs with the same index are left out, so that a condition
-    can be compared with itself."""
+    """Estimate how often two different draws give the same action.
+
+    This is an unbiased estimate of the sum of p(x) q(x) over all actions x. Pairs with the same
+    index are left out, so that a condition can be compared with itself.
+
+    Args:
+        a: The draws from p.
+        b: As many draws from q.
+
+    Returns:
+        The share of the pairs that are equal.
+    """
     equal = np.array([[x == y for y in b] for x in a])
     return (equal.sum() - np.trace(equal)) / (len(a) * (len(a) - 1))
 
 
 def step_values(step: dict) -> dict[str, float]:
-    """What one step contributes to every sum."""
+    """Compute what one step contributes to every sum.
+
+    Args:
+        step: A measured step.
+
+    Returns:
+        The values by name. Those that begin with an underscore are no estimates themselves.
+    """
     conditions = step["conditions"]
     values = {"steps": 1.0}
     for prefix, key in (("", "actions"), ("tool_", "tools")):
@@ -55,12 +70,27 @@ def step_values(step: dict) -> dict[str, float]:
 
 
 def derive(total: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
-    """All estimates from the sums over steps."""
+    """Compute all estimates from the sums over steps.
+
+    Args:
+        total: The sums of the values from `step_values`, one entry per resample.
+
+    Returns:
+        The estimates by name, which are NaN where they are undefined.
+    """
     mean = {name: value / total["steps"] for name, value in total.items()}
     result = {name: x for name, x in mean.items() if name != "steps" and name[0] != "_"}
 
     def ratio(a, b):
-        """a / b where b is positive. Otherwise the ratio is undefined."""
+        """Divide where the denominator is positive.
+
+        Args:
+            a: The numerators.
+            b: The denominators.
+
+        Returns:
+            The ratios, which are NaN where they are undefined.
+        """
         return np.divide(a, b, out=np.full(np.shape(b), np.nan), where=b > 1e-12)
 
     # The distributions of the action under a condition and under Full
@@ -94,9 +124,17 @@ def derive(total: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
 
 
 def _without_earlier_drops(names) -> list[tuple[str, str]]:
-    """Every rolling cache, with the condition that shows the same tokens and dropped none
-    before this step. A rolling cache of k responses includes the newest one, which is not
-    an old one."""
+    """Pair every rolling cache with the condition that dropped nothing before this step.
+
+    Both show the same tokens. A rolling cache of k responses includes the newest one, which is
+    not an old one.
+
+    Args:
+        names: The names of the values from `step_values`.
+
+    Returns:
+        The names of the rolling cache and of the other condition, for every pair that was measured.
+    """
     measured = {n.removeprefix("malformed_") for n in names if n.startswith("malformed_")}
     pairs = []
     for name in sorted(n for n in measured if n.startswith("rolling_")):
@@ -110,10 +148,21 @@ def _without_earlier_drops(names) -> list[tuple[str, str]]:
 def estimate(
     steps: list[dict], resamples: int = 10_000, level: float = 0.95, seed: int = 0
 ) -> dict:
-    """Every estimate with its percentile interval. The interval is None for fewer than two
-    trajectories, and if the estimate is undefined in more than 1 % of the resamples.
+    """Compute every estimate with its percentile interval.
 
-    Quantities that some of the steps do not have are left out."""
+    Quantities that some of the steps do not have are left out.
+
+    Args:
+        steps: The measured steps.
+        resamples: The number of bootstrap resamples.
+        level: The coverage of the intervals.
+        seed: The seed of the bootstrap.
+
+    Returns:
+        The number of `steps` and `trajectories`, and the `estimates` with their `interval`. The
+        interval is None for fewer than two trajectories, and if the estimate is undefined in
+        more than 1 % of the resamples.
+    """
     if not steps:
         return {"steps": 0, "trajectories": 0, "estimates": {}}
     values = [step_values(step) for step in steps]

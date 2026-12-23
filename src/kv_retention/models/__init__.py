@@ -45,12 +45,21 @@ class ModelConfig:
     sampling: dict = field(default_factory=dict)  # comes before generation_config.json
 
     def settings(self) -> "Model":
+        """Read the files of the model, and apply the `sampling` of this file.
+
+        Returns:
+            The settings of the model.
+        """
         model = load_settings(self.name, self.format)
         return replace(model, generation_config=model.generation_config | self.sampling)
 
     @property
     def argument(self) -> str:
-        """How the commands of this package are told about this model."""
+        """How the commands of this package are told about this model.
+
+        Returns:
+            The label of a model in configs/models, and otherwise the path of its file.
+        """
         ours = self.path.parent == paths.MODEL_CONFIGS
         return self.label if ours else str(self.path)
 
@@ -67,10 +76,26 @@ class Model:
 
     @property
     def default_sampling(self) -> dict:
+        """The sampling settings that vLLM uses for a request without any.
+
+        Returns:
+            A value for every key of `NEUTRAL_SAMPLING`.
+        """
         return NEUTRAL_SAMPLING | self.generation_config
 
 
 def read_config(path: Path) -> ModelConfig:
+    """Read and check a model file.
+
+    Args:
+        path: The .yaml file.
+
+    Returns:
+        The model.
+
+    Raises:
+        ConfigError: If the file has a mistake.
+    """
     content = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(content, dict):
         raise ConfigError(f"{path}: not a mapping")
@@ -102,12 +127,26 @@ def read_config(path: Path) -> ModelConfig:
 
 
 def model_configs() -> dict[str, ModelConfig]:
-    """All models of the repository, by label."""
+    """Return all models of the repository, by label.
+
+    Returns:
+        The models in configs/models, sorted by label.
+    """
     return {path.stem: read_config(path) for path in sorted(paths.MODEL_CONFIGS.glob("*.yaml"))}
 
 
 def find_config(model: str) -> ModelConfig:
-    """By label, by the name on Hugging Face, or a file anywhere."""
+    """Find a model.
+
+    Args:
+        model: Its label, its name on Hugging Face, or a .yaml file anywhere.
+
+    Returns:
+        The model.
+
+    Raises:
+        ConfigError: If there is no such model, or if its file has a mistake.
+    """
     if model.endswith((".yaml", ".yml")):
         if not Path(model).is_file():
             raise ConfigError(f"no such file: {model}")
@@ -123,9 +162,26 @@ def find_config(model: str) -> ModelConfig:
 
 
 def _generation_config(name: str) -> dict:
-    """Without this file only the token that ends an output is known, from config.json."""
+    """Read the generation_config.json of a model.
+
+    Without this file only the token that ends an output is known, from config.json.
+
+    Args:
+        name: The name on Hugging Face, or a directory with the model.
+
+    Returns:
+        The content of the file, or only `eos_token_id` if the model has no such file.
+    """
 
     def read(file: str) -> dict:
+        """Read a JSON file of the model, which is downloaded if necessary.
+
+        Args:
+            file: The name of the file.
+
+        Returns:
+            Its content.
+        """
         path = Path(name) / file
         if not Path(name).is_dir():
             from huggingface_hub import hf_hub_download
@@ -145,20 +201,40 @@ def _generation_config(name: str) -> dict:
 
 @cache
 def load_tokenizer(name: str):
+    """Load the tokenizer of a model, once per process.
+
+    Args:
+        name: The name on Hugging Face, or a directory with the model.
+
+    Returns:
+        The tokenizer.
+    """
     from transformers import AutoTokenizer
 
     return AutoTokenizer.from_pretrained(name)
 
 
 @cache
-def load_settings(name: str, format: str) -> Model:
-    """Reads the files of the model, and downloads them the first time."""
+def load_settings(name: str, chat_format: str) -> Model:
+    """Read the files of a model, which are downloaded the first time.
+
+    Args:
+        name: The name on Hugging Face, or a directory with the model.
+        chat_format: A key of `FORMATS`.
+
+    Returns:
+        The settings of the model.
+
+    Raises:
+        ConfigError: If the files do not say which token ends an output.
+        FormatError: If the tokenizer does not have this format.
+    """
     content = _generation_config(name)
     stop = content.get("eos_token_id")
     if stop is None:
         raise ConfigError(f"the files of {name} have no eos_token_id")
     return Model(
-        chat_format=FORMATS[format].read(load_tokenizer(name)),
+        chat_format=FORMATS[chat_format].read(load_tokenizer(name)),
         stop_ids=tuple(stop) if isinstance(stop, list) else (stop,),
         generation_config={
             key: content[key] for key in NEUTRAL_SAMPLING if content.get(key) is not None

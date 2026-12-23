@@ -61,8 +61,23 @@ def sample_step(
     answers: Answers,
     max_tokens: int,
 ) -> dict[str, tuple[list[Action], list[Output]]]:
-    """The actions and the outputs of `draws` draws per condition. Conditions that are the
-    same computation at this step share their outputs."""
+    """Draw outputs for one step under every condition.
+
+    Conditions that are the same computation at this step share their outputs.
+
+    Args:
+        server: The client of a running AKV.
+        tokenizer: The tokenizer of the model.
+        settings: The settings of the model.
+        call: The recorded step.
+        conditions: The conditions to measure.
+        draws: The number of independent outputs per condition.
+        answers: Normalizes an answer in plain text, see `Benchmark.answers`.
+        max_tokens: The limit of one output.
+
+    Returns:
+        The actions and the outputs of every condition, by its name.
+    """
     newest = call.source == Source.NEW_TOOL
     params = sampling_params(call.sampling, settings.stop_ids, max_tokens, draws)
     done: dict[tuple, tuple[list[Action], list[Output]]] = {}
@@ -79,6 +94,11 @@ def sample_step(
 
 
 def _akv_version() -> str:
+    """Read the commit of the submodule with AKV.
+
+    Returns:
+        The hash of the commit, or "unknown".
+    """
     command = ["git", "-C", str(SOURCE), "rev-parse", "HEAD"]
     return subprocess.run(command, capture_output=True, text=True).stdout.strip() or "unknown"
 
@@ -99,7 +119,28 @@ def measure_run(
     workers: int = 4,
     steps_per_task: int | None = None,
 ) -> None:
-    """`workers` steps are measured at the same time. The server batches their requests."""
+    """Measure the steps of a recorded run, and write one file per step.
+
+    Args:
+        run: Directory of the trajectories.
+        out: Directory of the results. Steps that it already has are skipped.
+        server: The client of a running AKV.
+        tokenizer: The tokenizer of the model.
+        name: The model that the run was recorded with, on Hugging Face.
+        settings: The settings of the model.
+        answers: Normalizes an answer in plain text, see `Benchmark.answers`.
+        draws: The number of independent outputs per condition.
+        seed: The seed of the random control and of the chosen steps.
+        max_tokens: The limit of one output.
+        context_limit: The limit of the prompt and the output together.
+        analyses: Names from `ANALYSES`.
+        workers: Steps that are measured at the same time. The server batches their requests.
+        steps_per_task: The number of random steps of every task, or None for all.
+
+    Raises:
+        ValueError: If there are fewer than 2 draws, if the server runs another model, or if
+            `out` has results with other settings.
+    """
     if draws < 2:
         raise ValueError("a distribution needs at least 2 draws")
     if server.model() != name:
@@ -124,6 +165,13 @@ def measure_run(
     compile_program(np.array([0]), np.array([NEVER]))
 
     def measure(trajectory, index: int, path: Path) -> None:
+        """Measure one step and write its files.
+
+        Args:
+            trajectory: The recorded task.
+            index: The index of the step.
+            path: The JSON file to write.
+        """
         call = trajectory.steps[index]
         random = control_random(seed, f"{run.name}/{trajectory.task_id}/{call.index}")
         started = time.time()

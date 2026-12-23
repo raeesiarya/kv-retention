@@ -1,19 +1,33 @@
+"""A context with random tokens, and small models with random weights to read it."""
+
 import numpy as np
 import pytest
 
+from kv_retention.calibration.controls import control_conditions
 from kv_retention.trajectories.partition import Source
 
 P, S, O, N = Source  # noqa: E741
 # Longer than the attention window of the small gpt-oss model, which is 6.
 SOURCE = np.repeat([P, S, O, S, O, S, N], [5, 3, 7, 2, 9, 4, 6]).astype(np.uint8)
 TURN = np.repeat([-1, 0, 0, 1, 1, 2, 2], [5, 3, 7, 2, 9, 4, 6]).astype(np.int32)
+NEWEST = SOURCE == N
+INDEX = np.arange(len(SOURCE))
 VOCABULARY = 50
 
 
 def tiny_model(kind: str, implementation: str | None = None):
+    """Create a small model with random weights in double precision.
+
+    Args:
+        kind: "qwen" or "gpt-oss".
+        implementation: The attention to use. That of the reference if None.
+
+    Returns:
+        The model.
+    """
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
-    from .reference import NAME
+    from tests.reference import NAME
 
     torch.manual_seed(0)
     common = {"vocab_size": VOCABULARY, "hidden_size": 32, "intermediate_size": 48}
@@ -35,11 +49,14 @@ def tiny_model(kind: str, implementation: str | None = None):
     return model
 
 
-@pytest.fixture(scope="session", params=["qwen", "gpt-oss"])
-def model(request):
-    return tiny_model(request.param)
+def controls(source=SOURCE, seed=0):
+    """Build the control conditions.
 
+    Args:
+        source: The `Source` of every token.
+        seed: The seed of the random control.
 
-@pytest.fixture(scope="session")
-def prompt_ids():
-    return np.random.default_rng(0).integers(0, VOCABULARY, len(SOURCE)).astype(np.int32)
+    Returns:
+        The conditions for identity, the random control and positions.
+    """
+    return control_conditions(source, np.random.default_rng(seed))

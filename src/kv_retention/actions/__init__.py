@@ -1,3 +1,1 @@
-"""The action of an output: tool name with normalized arguments, or the
-normalized final answer.
-"""
+"""The action of an output: tool name with arguments, or the final answer, both normalized."""

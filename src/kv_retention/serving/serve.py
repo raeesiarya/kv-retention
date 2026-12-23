@@ -23,6 +23,18 @@ PORTS = {"vllm": 8000, "akv": 30000}
 def vllm_command(
     model: ModelConfig, port: int, context_length: int, version: str, options: list[str]
 ) -> list[str]:
+    """Build the command that serves a model in vLLM.
+
+    Args:
+        model: The model.
+        port: The port of the server.
+        context_length: The limit of the prompt and the output together.
+        version: The version of vLLM.
+        options: More options, which come after those of the model.
+
+    Returns:
+        The command as a list.
+    """
     command = ["uvx", "--from", f"vllm=={version}", "vllm", "serve", model.name]
     command += ["--port", str(port), "--max-model-len", str(context_length)]
     return [*command, "--enable-auto-tool-choice", *model.vllm_options, *options]
@@ -31,13 +43,29 @@ def vllm_command(
 def akv_command(
     model: ModelConfig, port: int, context_length: int, environment: Path, options: list[str]
 ) -> list[str]:
+    """Build the command that serves a model in AKV.
+
+    Args:
+        model: The model.
+        port: The port of the server.
+        context_length: The limit of the prompt and the output together.
+        environment: The Python environment from `install_akv`.
+        options: More options, which come after those of the model.
+
+    Returns:
+        The command as a list.
+    """
     command = [str(environment / "bin" / "python"), "-m", "akv.system.launch_server"]
     command += ["--model-path", model.name, "--port", str(port)]
     return [*command, "--context-length", str(context_length), *model.akv_options, *options]
 
 
 def install_akv(environment: Path) -> None:
-    """In an environment of its own, once. Compiles Rust and C++."""
+    """Install AKV in an environment of its own, once. Compiles Rust and C++.
+
+    Args:
+        environment: Directory of the environment.
+    """
     if (environment / "installed").exists():
         return
     subprocess.run(
@@ -52,6 +80,11 @@ def install_akv(environment: Path) -> None:
 
 
 def main(arguments: list[str] | None = None) -> None:
+    """Replace this process by the server.
+
+    Args:
+        arguments: The options. Those of the process if None. What follows -- goes to the server.
+    """
     arguments = list(sys.argv[1:] if arguments is None else arguments)
     options: list[str] = []
     if "--" in arguments:

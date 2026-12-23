@@ -1,0 +1,56 @@
+name: Tests
+
+# Style, all tests that need no GPU, and a dry run. On main the coverage badge of the README
+# is written again and pushed to the branch `badges`, which holds nothing else.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write  # only to push the badge
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Check the style
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      # The CPU build of torch for the tests of the caches, and AKV with its compiler for the
+      # tests of the requests to it.
+      - name: Install what the tests of the caches and of AKV need
+        run: |
+          uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+          git submodule update --init third_party/AKV
+          uv pip install apache-tvm-ffi==0.1.11
+
+      # Also reads the files of every model in configs/models from Hugging Face.
+      - name: Run the tests with coverage
+        run: uv run --no-sync pytest --cov --cov-report=term --cov-report=xml
+
+      - name: Print the commands of a run
+        run: uv run --no-sync kv-retention run --models gpt-oss-20b --tasks 5 --dry-run
+
+      # A new branch with a single commit every time, so that it has no history.
+      - name: Publish the coverage badge
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: |
+          mkdir badge
+          uvx --from 'genbadge[coverage]==1.1.3' genbadge coverage -i coverage.xml -o badge/coverage.svg
+          cd badge
+          git init -b badges
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add coverage.svg
+          git commit -m "Update the coverage badge"
+          git push --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" badges

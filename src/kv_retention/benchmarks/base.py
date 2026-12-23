@@ -26,8 +26,12 @@ class Job:
 
 
 class Benchmark(ABC):
+    """The tasks, the agent and the evaluation of one benchmark.
+
+    `name` is used in options and for directories.
+    """
+
     name: str
-    description: str
     # What it needs besides the model servers, as names in kv_retention.doctor.
     requirements: tuple[str, ...] = ()
     evaluation_requirements: tuple[str, ...] = ()
@@ -37,17 +41,38 @@ class Benchmark(ABC):
 
     @abstractmethod
     def prepare(self, job: Job) -> Path:
-        """Download what is missing. Returns a file with the text of every task, from which
-        the recorder knows the task of a request: .tsv with id and text, or .jsonl with the
-        fields `id` and `text`. It may have more tasks than the job."""
+        """Download what is missing.
+
+        Args:
+            job: The benchmark with one model.
+
+        Returns:
+            A file with the text of every task, from which the recorder knows the task of a request:
+            .tsv with id and text, or .jsonl with the fields `id` and `text`. It may have more tasks
+            than the job.
+        """
 
     @abstractmethod
     def record(self, job: Job, tasks: Path) -> None:
-        """Run the unmodified agent on the tasks. Called again after an interruption, so it
-        should skip the tasks that are done."""
+        """Run the unmodified agent on the tasks.
+
+        This is called again after an interruption, so it should skip the tasks that are done.
+
+        Args:
+            job: The benchmark with one model.
+            tasks: The file from `prepare`.
+        """
 
     def evaluate(self, job: Job) -> dict[str, dict] | None:
-        """Run the official evaluation. Returns for every task id `success`, which is None if
-        the evaluation gave no verdict, and `status`. Without this method the tasks are not
-        evaluated, and the report has no results by outcome."""
+        """Run the official evaluation.
+
+        Without this method the tasks are not evaluated, and the report has no results by outcome.
+
+        Args:
+            job: The benchmark with one model.
+
+        Returns:
+            For every task id `success`, which is None if the evaluation gave no verdict, and
+            `status`. None if there is no evaluation.
+        """
         return None

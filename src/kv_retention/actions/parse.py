@@ -27,12 +27,20 @@ MALFORMED = Action("malformed")
 def parse_action(
     text: str, finished: bool, chat_format, answers: Callable[[str], str] | None
 ) -> Action:
-    """The action of a decoded output, with its special tokens.
+    """Read the action of a decoded output.
 
-    `finished` is false if the output was cut off at the token limit. `answers` normalizes an
-    answer in plain text, and is None if the agent has to call a tool in every output. If the
-    output begins inside of the reasoning, the action follows after </think>, and a call that
-    the reasoning only mentions is none.
+    If the output begins inside of the reasoning, the action follows after </think>, and a call
+    that the reasoning only mentions is none.
+
+    Args:
+        text: The output with its special tokens.
+        finished: False if the output was cut off at the token limit.
+        chat_format: The chat format of the model.
+        answers: Normalizes an answer in plain text. None if the agent has to call a tool in
+            every output.
+
+    Returns:
+        The action, which is `MALFORMED` if the output has no valid one.
     """
     if chat_format.thinks:
         _, closed, text = text.partition("</think>")
@@ -49,8 +57,17 @@ def parse_action(
 
 
 def normalize_arguments(arguments) -> str:
-    """Arguments as JSON with sorted keys. White space around strings is removed, white
-    space inside is kept, since it has a meaning in shell commands and code."""
+    """Write arguments as JSON with sorted keys.
+
+    White space around strings is removed. White space inside is kept, since it has a meaning in
+    shell commands and code.
+
+    Args:
+        arguments: The arguments, or a string that holds them as JSON.
+
+    Returns:
+        The JSON text, or the stripped string if it is not valid JSON.
+    """
     if isinstance(arguments, str):
         try:
             arguments = json.loads(arguments)
@@ -60,6 +77,14 @@ def normalize_arguments(arguments) -> str:
 
 
 def _strip(value):
+    """Remove the white space around all strings in a JSON value.
+
+    Args:
+        value: A string, list, dictionary or other value.
+
+    Returns:
+        The same value with stripped strings. Keys are not changed.
+    """
     if isinstance(value, str):
         return value.strip()
     if isinstance(value, list):
@@ -70,8 +95,15 @@ def _strip(value):
 
 
 def normalize_answer(text: str) -> str:
-    """As in the evaluation of SQuAD: lower case, without punctuation, articles and extra
-    white space."""
+    """Normalize an answer as in the evaluation of SQuAD.
+
+    Args:
+        text: The answer.
+
+    Returns:
+        The answer in lower case, without punctuation, articles and extra white space. Answers
+        that consist of nothing else keep their text.
+    """
     text = unicodedata.normalize("NFKC", text).lower()
     bare = "".join(c for c in text if c not in string.punctuation)
     bare = " ".join(re.sub(r"\b(a|an|the)\b", " ", bare).split())

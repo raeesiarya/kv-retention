@@ -9,20 +9,29 @@ from kv_retention.trajectories.partition import (
     harness_messages,
     partition,
 )
-
-from .conftest import HARMONY_FORMAT as HARMONY
-from .conftest import QWEN3, TONGYI, settings_of
-from .conftest import QWEN_FORMAT as QWEN
+from tests.formats import HARMONY_FORMAT as HARMONY
+from tests.formats import QWEN3, TONGYI, settings_of
+from tests.formats import QWEN_FORMAT as QWEN
 
 START, USER, OWN, SYSTEM = QWEN.start, QWEN.user, QWEN.assistant, QWEN.instructions[0]
 P, S, O, N = Source  # noqa: E741
 
 
 def message(role, length):
+    """Write a message with made up tokens.
+
+    Args:
+        role: The token of the role.
+        length: The number of tokens after the role.
+
+    Returns:
+        The token ids.
+    """
     return [START, role, *[7] * (length - 2)]
 
 
 def test_sources_and_turns():
+    """Find the source and turn of every message of a short context."""
     parts = [
         (message(SYSTEM, 5), P, -1),
         (message(USER, 6), P, -1),
@@ -39,12 +48,14 @@ def test_sources_and_turns():
 
 
 def test_first_step_has_only_the_prefix_as_newest():
+    """Give the first step no newest tool response but the generation prefix."""
     source, turn = partition(message(SYSTEM, 4) + message(USER, 4) + [START, OWN, 198], QWEN)
     assert source.tolist() == [P] * 8 + [N] * 3
     assert count_turns(turn) == 0
 
 
 def test_consecutive_own_messages_are_one_turn():
+    """Count messages of the agent that follow each other as one turn."""
     # gpt-oss writes its reasoning and its tool call as two messages.
     start, user, own = HARMONY.start, HARMONY.user, HARMONY.assistant
     tool = 44580
@@ -67,11 +78,17 @@ def test_consecutive_own_messages_are_one_turn():
     ],
 )
 def test_malformed_prompts_are_rejected(ids):
+    """Refuse prompts without the structure of an agent context.
+
+    Args:
+        ids: The token ids.
+    """
     with pytest.raises(PartitionError):
         partition(np.array(ids, dtype=np.int32), QWEN)
 
 
 def test_harness_messages_are_marked():
+    """Tell error messages of the harness from tool responses."""
     response = [START, USER, *QWEN.tool_response, 7]
     parts = [
         (message(USER, 6), False),
@@ -89,6 +106,7 @@ def test_harness_messages_are_marked():
 
 
 def test_count_message_turns():
+    """Count the same turns in the messages of a request."""
     messages = [
         {"role": "user", "content": "q"},
         {"role": "assistant", "content": "a"},
@@ -102,6 +120,7 @@ def test_count_message_turns():
 
 
 def test_empty_messages_are_turns_where_the_template_renders_them():
+    """Count a message without content only if the template renders it."""
     messages = [{"role": "user", "content": "q"}, {"role": "assistant", "content": ""}]
     messages += [{"role": "user", "content": "e"}, {"role": "assistant", "content": "b"}]
     assert (count_message_turns(messages), count_message_turns(messages, True)) == (1, 2)
@@ -109,7 +128,13 @@ def test_empty_messages_are_turns_where_the_template_renders_them():
 
 @pytest.mark.parametrize(("name", "opening"), [(QWEN3, "<think>\n"), (TONGYI, "")])
 def test_context_with_reasoning(tokenizers, name, opening):
-    """An answer that is cut off in its reasoning is an empty message in the next prompt."""
+    """An answer that is cut off in its reasoning is an empty message in the next prompt.
+
+    Args:
+        tokenizers: The tokenizers by the name of the model.
+        name: The name of the model.
+        opening: What the template opens an output with, after the role.
+    """
     tokenizer, model = tokenizers[name], settings_of(name)
     function = {"name": "bash", "arguments": {"command": "ls"}}
     call = {"role": "assistant", "content": "", "reasoning_content": "thought"}

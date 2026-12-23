@@ -19,6 +19,5 @@ Every task has a directory with two files per model call, and `outcome.json` aft
 - The tokens that open and close a message have the source of the message. Tool definitions belong to `P`, and the generation prefix that opens the output belongs to `N_t`.
 - Error messages of the harness count as tool responses. Their tokens are marked in `harness`, so that results can also be reported without them.
 - A call whose output the agent discarded is stored, but it is not a step.
-- The time of a tool call is the time between two model calls and includes the overhead of the harness.
 - The gpt-oss agent of BrowseComp-Plus uses the Responses API, for which vLLM returns no token ids. The proxy sends its requests as chat completions.
 - mini-swe-agent compacts the context by default. `configs/mini-swe-agent.yaml` turns this off.

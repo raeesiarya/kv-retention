@@ -10,6 +10,7 @@ recording and not the answers.
 import json
 import os
 import re
+from typing import ClassVar
 
 import pytest
 
@@ -17,8 +18,8 @@ from kv_retention.models import Model
 from kv_retention.trajectories.check import problems
 from kv_retention.trajectories.partition import Source
 from kv_retention.trajectories.store import load_trajectory
-
-from .conftest import QWEN_FORMAT, FakeVLLM, Setup
+from tests.fake_vllm import FakeVLLM, Setup
+from tests.formats import QWEN_FORMAT
 
 pytestmark = pytest.mark.local_model
 
@@ -36,10 +37,25 @@ class LocalModel(FakeVLLM):
     """Generates the answers instead of reading them from a script."""
 
     def __init__(self, tokenizer, model) -> None:
+        """Start the server.
+
+        Args:
+            tokenizer: The tokenizer of the model.
+            model: The model.
+        """
         self.model = model
         super().__init__(tokenizer)
 
     def generate(self, prompt_ids: list[int], request: dict) -> list[int]:
+        """Generate an output with the settings of a request.
+
+        Args:
+            prompt_ids: The token ids of the prompt.
+            request: The body of the request.
+
+        Returns:
+            The token ids of the output.
+        """
         import torch
 
         prompt = torch.tensor([prompt_ids], device=self.model.device)
@@ -57,6 +73,14 @@ class LocalModel(FakeVLLM):
         return output[0, len(prompt_ids) :].tolist()
 
     def answer(self, request: dict) -> tuple[int, dict]:
+        """Answer a request with a generated output.
+
+        Args:
+            request: The body of the request, which is kept.
+
+        Returns:
+            The HTTP status and the body of the response.
+        """
         self.requests.append(request)
         prompt_ids = self.render(request)
         output_ids = self.generate(prompt_ids, request)
@@ -74,7 +98,15 @@ class LocalModel(FakeVLLM):
 
 
 def parse_tool_calls(text: str, number: int) -> dict:
-    """What the hermes parser of vLLM does, for well-formed calls."""
+    """Read well-formed calls, as the hermes parser of vLLM does.
+
+    Args:
+        text: The output.
+        number: The number of the request, for the ids of the calls.
+
+    Returns:
+        The fields `tool_calls` and `content` of the message. Empty without a valid call.
+    """
     calls = []
     for i, body in enumerate(re.findall(r"<tool_call>\s*(.*?)\s*</tool_call>", text, re.S)):
         try:
@@ -88,6 +120,11 @@ def parse_tool_calls(text: str, number: int) -> dict:
 
 @pytest.fixture(scope="module")
 def loaded():
+    """Load the small model once.
+
+    Returns:
+        The tokenizer and the model.
+    """
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
 
@@ -98,6 +135,15 @@ def loaded():
 
 @pytest.fixture
 def local(loaded, tmp_path):
+    """Create a recorder in front of the small model.
+
+    Args:
+        loaded: The tokenizer and the model.
+        tmp_path: A directory for this test.
+
+    Yields:
+        The recorder.
+    """
     tokenizer, model = loaded
     s = Setup(NAME, tokenizer, tmp_path / "run", LocalModel(tokenizer, model), SETTINGS)
     yield s
@@ -105,6 +151,16 @@ def local(loaded, tmp_path):
 
 
 def check_recording(s: Setup, task_id: str, observation: str):
+    """Check that a trajectory was recorded without errors.
+
+    Args:
+        s: The recorder.
+        task_id: The id of the task.
+        observation: The text of the tool responses.
+
+    Returns:
+        The trajectory.
+    """
     trajectory = load_trajectory(s.out / task_id)
     assert problems(trajectory) == []
     assert all(call.error is None for call in trajectory.calls)
@@ -125,19 +181,35 @@ def check_recording(s: Setup, task_id: str, observation: str):
 
 
 def test_qwen_agent(local):
+    """Record the agent that BrowseComp-Plus uses, with a tool that always answers the same.
+
+    Args:
+        local: A recorder in front of the small model.
+    """
     agents = pytest.importorskip("qwen_agent.agents")
     from qwen_agent.tools.base import BaseTool
 
     class Search(BaseTool):
+        """A search with the same result for every query."""
+
         name = "search"
         description = "Search the library. Always use this tool before answering."
-        parameters = {
+        parameters: ClassVar[dict] = {
             "type": "object",
             "properties": {"query": {"type": "string", "description": "the search query"}},
             "required": ["query"],
         }
 
         def call(self, params, **kwargs):
+            """Search for nothing.
+
+            Args:
+                params: The arguments of the call.
+                **kwargs: Other arguments of the agent.
+
+            Returns:
+                The result.
+            """
             return "OBSERVED: 'The Tin Harbour' was written by Ida Holm in 1931."
 
     # As init_qwen_agent in BrowseComp-Plus, with a seed
@@ -153,6 +225,11 @@ def test_qwen_agent(local):
 
 
 def test_mini_swe_agent(local):
+    """Record mini-swe-agent, with its configuration in this repository.
+
+    Args:
+        local: A recorder in front of the small model.
+    """
     pytest.importorskip("minisweagent")
     from minisweagent.agents.default import DefaultAgent
     from minisweagent.config import get_config_from_spec
@@ -163,13 +240,36 @@ def test_mini_swe_agent(local):
         """Answers every command with the same text and runs none."""
 
         def execute(self, action, cwd="", **kwargs):
+            """Answer a command without running it.
+
+            Args:
+                action: The command.
+                cwd: The directory it would run in.
+                **kwargs: Other arguments of the agent.
+
+            Returns:
+                The same output for every command.
+            """
             return {"output": "OBSERVED: setup.py src tests", "returncode": 0, "exception_info": ""}
 
         def get_template_vars(self, **kwargs):
+            """Describe the machine for the instructions of the agent.
+
+            Args:
+                **kwargs: Other arguments of the agent.
+
+            Returns:
+                The same text for every property.
+            """
             names = ("system", "release", "version", "machine")
             return dict.fromkeys(names, "test") | {"cwd": "/testbed"}
 
         def serialize(self):
+            """Describe the environment for the log of the agent.
+
+            Returns:
+                Nothing.
+            """
             return {}
 
     # A model of this size cannot follow the instructions for SWE-bench. It needs an example.

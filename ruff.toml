@@ -1,0 +1,39 @@
+# All settings of ruff. A [tool.ruff] block in pyproject.toml would be ignored.
+
+target-version = "py311"  # the oldest version in requires-python
+line-length = 100
+src = ["src"]
+extend-exclude = ["third_party"]
+
+[lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # Pyflakes
+    "I",    # import sorting
+    "UP",   # pyupgrade
+    "B",    # bugbear
+    "A",    # shadowed builtins
+    "C4",   # comprehensions
+    "TID",  # imports
+    "SIM",  # simplify
+    "Q",    # quotes
+    "RUF",  # ruff
+    "D",    # docstrings
+    # Docstrings name every argument, and say what is returned or yielded
+    "DOC102", "DOC201", "DOC202", "DOC402", "DOC403",
+]
+preview = true  # needed for the DOC rules
+explicit-preview-rules = true  # no other preview rules
+ignore = [
+    "D100",  # docstring of a module
+    "D104",  # docstring of a package
+]
+allowed-confusables = ["–"]  # an empty cell in summary.md
+
+[lint.per-file-ignores]
+# Imports come after importorskip in some tests.
+"tests/*" = ["E402"]
+
+[lint.pydocstyle]
+convention = "google"

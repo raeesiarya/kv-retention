@@ -1,5 +1,8 @@
 # kv-retention
 
+[![Tests](https://github.com/raeesiarya/kv-retention/actions/workflows/tests.yml/badge.svg)](https://github.com/raeesiarya/kv-retention/actions/workflows/tests.yml)
+[![Coverage](https://raw.githubusercontent.com/raeesiarya/kv-retention/badges/coverage.svg)](https://github.com/raeesiarya/kv-retention/actions/workflows/tests.yml)
+
 Which part of its context does the next action of an LLM agent depend on?
 
 The context of an agent grows with every tool response. To save GPU memory, serving systems remove old tool responses from the text, or drop their entries from the KV cache. The two are not the same: the cache of the agent's own messages was computed while the old responses were visible, and may still carry information from them. `kv-retention` records agents on real benchmarks, repeats every step with parts of the context removed, and measures how much the next action changes.
@@ -13,15 +16,24 @@ The context of an agent grows with every tool response. To save GPU memory, serv
 
 **Status:** tested without a GPU only, with stand-ins for the servers. There are no results yet.
 
-## Install
+## Requirements
 
-Needs [uv](https://docs.astral.sh/uv/) and git. A run also needs Linux with an NVIDIA GPU, Rust and a C++20 compiler, Docker for SWE-bench, and Java 21 for BrowseComp-Plus.
+| For | Needed |
+| --- | --- |
+| Reports, figures and tests | [uv](https://docs.astral.sh/uv/) and git |
+| A run | also Linux with an NVIDIA GPU, Rust and a C++20 compiler |
+| SWE-bench Verified | also Docker |
+| BrowseComp-Plus | also Java 21 |
+
+`kv-retention doctor` shows what a machine is missing.
+
+## Install
 
 ```bash
 git clone --recurse-submodules https://github.com/raeesiarya/kv-retention.git
 cd kv-retention
 uv sync --extra gpu        # without --extra gpu for reports and figures only
-uv run kv-retention doctor # shows what this machine is missing
+uv run kv-retention doctor
 ```
 
 ## Run
@@ -33,7 +45,7 @@ uv run kv-retention run --models gpt-oss-20b --tasks 5 --name pilot
 
 This starts the servers, runs the agents, measures every step, evaluates the tasks and writes the reports. The same command continues an interrupted run. The results are in `data/runs/pilot`, and `summary/summary.md` is the place to start.
 
-`scripts/paper.sh --tasks N` runs the models and benchmarks of the paper. A model is a file in `configs/models`, and a benchmark is a file in `src/kv_retention/benchmarks`.
+`scripts/paper.sh --tasks N` runs the models and benchmarks of the paper, and with `--background` first it goes on after you log out. A model is a file in `configs/models`, and a benchmark is a file in `src/kv_retention/benchmarks`.
 
 ## More
 

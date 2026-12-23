@@ -49,13 +49,25 @@ class RequestError(Exception):
     """An error that is passed on to the agent."""
 
     def __init__(self, status: int, message: str) -> None:
+        """Create the error.
+
+        Args:
+            status: The HTTP status that the agent gets.
+            message: What went wrong.
+        """
         super().__init__(message)
         self.status = status
 
 
 def load_tasks(path: Path) -> dict[str, str]:
-    """Task texts by id, from the queries.tsv of BrowseComp-Plus or from JSON lines with
-    the fields `id` and `text`."""
+    """Read the texts of the tasks.
+
+    Args:
+        path: The queries.tsv of BrowseComp-Plus, or JSON lines with the fields `id` and `text`.
+
+    Returns:
+        The texts by id.
+    """
     with path.open(newline="", encoding="utf-8") as stream:
         if path.suffix == ".tsv":
             return {row[0].strip(): row[1].strip() for row in csv.reader(stream, delimiter="\t")}
@@ -64,6 +76,14 @@ def load_tasks(path: Path) -> dict[str, str]:
 
 
 def _content_text(content) -> str:
+    """Read the text of a message.
+
+    Args:
+        content: The `content` of the message: a text, a list of parts, or None.
+
+    Returns:
+        The text.
+    """
     if isinstance(content, list):
         return "".join(part.get("text", "") for part in content)
     return content or ""
@@ -77,6 +97,14 @@ class Recorder:
     """
 
     def __init__(self, model: Model, server: str, out: Path, tasks: dict[str, str]) -> None:
+        """Create a recorder.
+
+        Args:
+            model: The settings of the model.
+            server: The address of vLLM, with /v1.
+            out: Directory of the trajectories.
+            tasks: The texts of the tasks by id.
+        """
         self.model, self.server, self.out, self.tasks = model, server.rstrip("/"), out, tasks
         self._lock = threading.Lock()
         self._task_ids: dict[str, str] = {}
@@ -85,8 +113,20 @@ class Recorder:
         self._repeats: dict[str, int] = defaultdict(int)
 
     def chat(self, request: dict) -> dict:
-        """Answer a chat request. The settings the server would fill in are made explicit,
-        so that the stored request holds the sampling settings that were used."""
+        """Answer a chat request.
+
+        The settings the server would fill in are made explicit, so that the stored request
+        holds the sampling settings that were used.
+
+        Args:
+            request: The request of the agent.
+
+        Returns:
+            The response of the server, without the token ids.
+
+        Raises:
+            RequestError: If the server fails, or if the request cannot be recorded.
+        """
         request = {k: v for k, v in request.items() if v is not None}
         if request.get("n", 1) != 1:
             raise RequestError(400, "the recorder supports n=1 only")
@@ -119,6 +159,17 @@ class Recorder:
             save_call(self.out / task_id, call)
 
     def _register(self, messages: list[dict]) -> tuple[str, int]:
+        """Find the task of a request, and take the next index for the call.
+
+        Args:
+            messages: The messages of the request.
+
+        Returns:
+            The id of the task, and the index of the call.
+
+        Raises:
+            RequestError: If the same request was repeated too many times.
+        """
         first = next((_content_text(m["content"]) for m in messages if m["role"] == "user"), "")
         with self._lock:
             if first not in self._task_ids:
@@ -137,12 +188,32 @@ class Recorder:
         return task_id, index
 
     def _identify(self, first_message: str) -> str:
+        """Find the task whose text occurs in a message.
+
+        Args:
+            first_message: The first user message.
+
+        Returns:
+            The id as the name of a directory, and the longest text wins. Without a match it is a
+            name that begins with `unmatched-`.
+        """
         matches = [task_id for task_id, text in self.tasks.items() if text in first_message]
         if matches:
             return re.sub(r"[^\w.-]", "_", max(matches, key=lambda t: len(self.tasks[t])))
         return "unmatched-" + hashlib.sha256(first_message.encode()).hexdigest()[:12]
 
     def _send(self, request: dict) -> dict:
+        """Send a chat request to the model server.
+
+        Args:
+            request: The body of the request.
+
+        Returns:
+            The response.
+
+        Raises:
+            RequestError: If the server cannot be reached or reports an error.
+        """
         http_request = urllib.request.Request(
             f"{self.server}/chat/completions",
             data=json.dumps(request).encode(),
@@ -157,7 +228,18 @@ class Recorder:
             raise RequestError(502, f"the model server failed: {error}") from error
 
     def _add_tokens(self, call: ModelCall, response: dict) -> None:
-        """Move the token ids from the response to the call, and partition the prompt."""
+        """Move the token ids from the response to the call, and partition the prompt.
+
+        A prompt that cannot be partitioned is no error for the agent. The reason is stored in the
+        call.
+
+        Args:
+            call: The call, which is changed.
+            response: The response of the server, which loses its token ids.
+
+        Raises:
+            RequestError: If the server returned no token ids.
+        """
         prompt_ids = response.pop("prompt_token_ids", None)
         output_ids = response["choices"][0].pop("token_ids", None)
         if not prompt_ids or output_ids is None:
@@ -181,7 +263,14 @@ class Recorder:
 
 
 def _as_stream(response: dict) -> bytes:
-    """The whole response as one server-sent chunk."""
+    """Write a whole response as one server-sent chunk.
+
+    Args:
+        response: The response.
+
+    Returns:
+        The body of a streamed response.
+    """
     choice = response["choices"][0]
     delta = {k: v for k, v in choice["message"].items() if v is not None}
     if delta.get("reasoning"):
@@ -196,10 +285,22 @@ def _as_stream(response: dict) -> bytes:
 
 
 def make_server(recorder: Recorder, port: int, host: str = "127.0.0.1") -> ThreadingHTTPServer:
+    """Create the HTTP server that the agents connect to.
+
+    Args:
+        recorder: Answers and stores the requests.
+        port: The port, or 0 for one that is free.
+        host: The address to listen on.
+
+    Returns:
+        The server, which does not run yet.
+    """
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
         def do_GET(self) -> None:
+            """Pass the list of models on, which agents ask for first."""
             if self.path != "/v1/models":
                 return self._reply_error(404, f"unknown path: {self.path}")
             try:
@@ -209,6 +310,7 @@ def make_server(recorder: Recorder, port: int, host: str = "127.0.0.1") -> Threa
                 self._reply_error(502, f"the model server failed: {error}")
 
         def do_POST(self) -> None:
+            """Answer a chat request or a Responses request. Errors go to the agent."""
             body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
             try:
                 request = json.loads(body)
@@ -231,17 +333,36 @@ def make_server(recorder: Recorder, port: int, host: str = "127.0.0.1") -> Threa
                 self._reply_error(400, f"invalid request: {error!r}")
 
         def _reply_error(self, status: int, message: str) -> None:
+            """Send an error in the form of the OpenAI API.
+
+            Args:
+                status: The HTTP status.
+                message: What went wrong.
+            """
             error = {"message": message, "type": "recorder_error", "code": status}
             self._reply(status, json.dumps({"error": error}).encode())
 
         def _reply(self, status: int, body: bytes, kind: str = "application/json") -> None:
+            """Send a response.
+
+            Args:
+                status: The HTTP status.
+                body: The content.
+                kind: Its content type.
+            """
             self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, format: str, *args) -> None:
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            """Log a request at the level of debugging, and not to the terminal.
+
+            Args:
+                format: The message with placeholders.
+                *args: The values of the placeholders.
+            """
             log.debug(format, *args)
 
     class Server(ThreadingHTTPServer):
@@ -252,6 +373,11 @@ def make_server(recorder: Recorder, port: int, host: str = "127.0.0.1") -> Threa
 
 
 def main(arguments: list[str] | None = None) -> None:
+    """Record until the process is stopped.
+
+    Args:
+        arguments: The options. Those of the process if None.
+    """
     parser = argparse.ArgumentParser(
         prog="kv-retention proxy", description="Record the model calls of an agent."
     )

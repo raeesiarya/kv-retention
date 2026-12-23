@@ -8,10 +8,30 @@ from kv_retention.trajectories.recording import Recording, write_recording
 
 
 def value(estimate, spread=0.05):
+    """Write an estimate as in a report.
+
+    Args:
+        estimate: The estimate.
+        spread: Half the width of its interval.
+
+    Returns:
+        The estimate with its interval.
+    """
     return {"estimate": estimate, "interval": [estimate - spread, estimate + spread]}
 
 
 def make_run(root, models, benchmarks=("browsecomp", "swebench"), depths=(1, 2, 16)):
+    """Write the reports of a run to a directory.
+
+    Args:
+        root: Directory of the run.
+        models: The labels of the models.
+        benchmarks: The names of the benchmarks.
+        depths: The numbers of visible responses that were measured.
+
+    Returns:
+        Directory of the run.
+    """
     for b, benchmark in enumerate(benchmarks):
         for m, model in enumerate(models):
             shift = 0.05 * m + 0.03 * b
@@ -42,6 +62,12 @@ def make_run(root, models, benchmarks=("browsecomp", "swebench"), depths=(1, 2, 
 
 
 def test_summary(tmp_path, capsys):
+    """Write the tables and all figures of two models on two benchmarks.
+
+    Args:
+        tmp_path: A directory for this test.
+        capsys: Captures what is printed.
+    """
     run = make_run(tmp_path, ["gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507"])
     summary.main([str(run)])
     out = capsys.readouterr().out
@@ -57,12 +83,24 @@ def test_summary(tmp_path, capsys):
 
 
 def test_what_was_not_measured_is_left_out(tmp_path, capsys):
+    """Write no figure of the depth if it was not measured.
+
+    Args:
+        tmp_path: A directory for this test.
+        capsys: Captures what is printed.
+    """
     run = make_run(tmp_path, ["m"], ["swebench"], depths=())
     summary.main([str(run)])
     assert (run / "summary/parts.png").exists() and not (run / "summary/depth.png").exists()
 
 
 def test_more_models_than_colors(tmp_path, capsys):
+    """Write no figures for too many models, and stop without any report.
+
+    Args:
+        tmp_path: A directory for this test.
+        capsys: Captures what is printed.
+    """
     run = make_run(tmp_path, [f"m{i}" for i in range(9)], ["swebench"])
     summary.main([str(run)])
     assert "No figures" in capsys.readouterr().out

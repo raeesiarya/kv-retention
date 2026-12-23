@@ -9,6 +9,17 @@ import uuid
 
 
 def to_chat_request(request: dict) -> dict:
+    """Translate a request of the Responses API.
+
+    Args:
+        request: The body of the request.
+
+    Returns:
+        The body of a request for a chat completion.
+
+    Raises:
+        ValueError: If the request has an item that is not supported.
+    """
     messages: list[dict] = []
     if request.get("instructions"):
         messages.append({"role": "system", "content": request["instructions"]})
@@ -42,7 +53,18 @@ def to_chat_request(request: dict) -> dict:
 
 
 def _add_to_own_message(messages: list[dict], kind: str, item: dict) -> None:
-    """The items of one output (reasoning, text, tool calls) form one assistant message."""
+    """Add an item to the last assistant message.
+
+    The items of one output (reasoning, text, tool calls) form one assistant message.
+
+    Args:
+        messages: The messages so far, which are changed.
+        kind: The type of the item.
+        item: The item of the Responses request.
+
+    Raises:
+        ValueError: If the type is not supported.
+    """
     if not messages or messages[-1]["role"] != "assistant":
         messages.append({"role": "assistant", "content": None})
     message = messages[-1]
@@ -59,10 +81,27 @@ def _add_to_own_message(messages: list[dict], kind: str, item: dict) -> None:
 
 
 def _text(content) -> str:
+    """Join the text of a content.
+
+    Args:
+        content: A text, or a list of parts with a `text`.
+
+    Returns:
+        The text.
+    """
     return content if isinstance(content, str) else "".join(part["text"] for part in content)
 
 
 def from_chat_response(chat: dict, request: dict) -> dict:
+    """Translate a chat completion.
+
+    Args:
+        chat: The response of the server.
+        request: The request of the Responses API that it answers.
+
+    Returns:
+        The body of a response of the Responses API.
+    """
     choice = chat["choices"][0]
     message = choice["message"]
     output = []
@@ -114,4 +153,12 @@ def from_chat_response(chat: dict, request: dict) -> dict:
 
 
 def _id(prefix: str) -> str:
+    """Create a unique id.
+
+    Args:
+        prefix: The kind of object, as in the ids of OpenAI.
+
+    Returns:
+        The prefix with a random part.
+    """
     return f"{prefix}_{uuid.uuid4().hex}"

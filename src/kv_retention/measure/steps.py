@@ -29,22 +29,48 @@ Answers = Callable[[str], str] | None
 
 
 def tool_label(action: Action) -> str:
-    """The tool of an action. For a shell, also the program that is run: every action of
-    mini-swe-agent is a call of `bash`, so the name of the tool alone says nothing."""
+    """Name the tool of an action.
+
+    For a shell this includes the program that is run: every action of mini-swe-agent is a call of
+    `bash`, so the name of the tool alone says nothing.
+
+    Args:
+        action: The action.
+
+    Returns:
+        The label of its first call, or the kind of an action without calls.
+    """
     if action.kind != "call":
         return action.kind
     return _call_label(*action.content[0])
 
 
 def tool_labels(action: Action) -> str:
-    """The same for all calls of an action. Two actions with equal labels use the same
-    tools, possibly with other arguments."""
+    """Name the tools of all calls of an action.
+
+    Two actions with equal labels use the same tools, possibly with other arguments.
+
+    Args:
+        action: The action.
+
+    Returns:
+        The labels joined by a plus sign, or the kind of an action without calls.
+    """
     if action.kind != "call":
         return action.kind
     return " + ".join(_call_label(*call) for call in action.content)
 
 
 def _call_label(name: str, arguments: str) -> str:
+    """Name the tool of one call.
+
+    Args:
+        name: The name of the tool.
+        arguments: Its arguments as JSON.
+
+    Returns:
+        The name, followed by the program if the call runs a shell command.
+    """
     try:
         command = json.loads(arguments)["command"]
         # Leading changes of the directory and assignments are not the program.
@@ -55,8 +81,19 @@ def _call_label(name: str, arguments: str) -> str:
 
 
 def step_conditions(call: ModelCall, random, analyses) -> list[Condition]:
-    """Everything that is measured at one step. Depth and the rolling cache are about old
-    tool responses, so a step without any has the four conditions and their controls only."""
+    """Build everything that is measured at one step.
+
+    Depth and the rolling cache are about old tool responses, so a step without any has the four
+    conditions and their controls only.
+
+    Args:
+        call: The recorded step.
+        random: The source of the random control.
+        analyses: Names from `ANALYSES`.
+
+    Returns:
+        The conditions. Some of them can be the same computation.
+    """
     source, turn = call.source, call.turn
     conditions = four_conditions(source) + control_conditions(source, random)
     if (source == Source.OLD_TOOL).any():
@@ -68,16 +105,35 @@ def step_conditions(call: ModelCall, random, analyses) -> list[Condition]:
 
 
 def positive(value: str) -> int:
-    """The type of an option."""
+    """Read a positive number. This is the type of an option.
+
+    Args:
+        value: The text of the option.
+
+    Returns:
+        The number.
+
+    Raises:
+        ValueError: If it is no whole number or less than 1.
+    """
     if int(value) < 1:
         raise ValueError
     return int(value)
 
 
 def chosen_steps(trajectory: Trajectory, count: int | None, seed: int) -> list[int]:
-    """Which steps of a task are measured: all, or `count` random ones that have old tool
-    responses, since the others say nothing about them. A larger count adds steps to those of
-    a smaller one."""
+    """Choose the steps of a task that are measured.
+
+    Args:
+        trajectory: The recorded task.
+        count: The number of random steps, or None for all steps. Only steps with old tool
+            responses are chosen, since the others say nothing about them. A larger count adds
+            steps to those of a smaller one.
+        seed: The seed of the choice.
+
+    Returns:
+        The indices of the steps, sorted.
+    """
     if count is None:
         return list(range(len(trajectory.steps)))
     useful = [i for i, c in enumerate(trajectory.steps) if (c.source == Source.OLD_TOOL).any()]
@@ -87,12 +143,33 @@ def chosen_steps(trajectory: Trajectory, count: int | None, seed: int) -> list[i
 
 
 def control_random(seed: int, name: str) -> np.random.Generator:
-    """The source of the random control of one step."""
+    """Create the source of the random control of one step.
+
+    Args:
+        seed: The seed of the measurement.
+        name: The name of the step, so that every step has its own source.
+
+    Returns:
+        The random generator.
+    """
     digest = hashlib.sha256(f"control/{seed}/{name}".encode()).digest()
     return np.random.default_rng(int.from_bytes(digest[:16], "big"))
 
 
 def output_limit(call: ModelCall, max_tokens: int, context_limit: int) -> int:
+    """Compute the token limit of the outputs of a step.
+
+    Args:
+        call: The recorded step, whose request can have a limit of its own.
+        max_tokens: The limit of the measurement.
+        context_limit: The limit of the prompt and the output together.
+
+    Returns:
+        The smallest of the three.
+
+    Raises:
+        ValueError: If the prompt leaves no room for an output.
+    """
     limit = call.sampling.get("max_tokens") or call.sampling.get("max_completion_tokens")
     limit = min(limit or max_tokens, max_tokens, context_limit - len(call.prompt_ids))
     if limit < 1:
@@ -101,24 +178,53 @@ def output_limit(call: ModelCall, max_tokens: int, context_limit: int) -> int:
 
 
 def _words(text: str) -> set[str]:
-    """Names, numbers and other words of at least three characters. gpt-oss shows tool
-    responses as JSON, in which line breaks and some letters are escaped."""
+    """Return names, numbers and other words of at least three characters.
+
+    gpt-oss shows tool responses as JSON, in which line breaks and some letters are escaped.
+
+    Args:
+        text: The text.
+
+    Returns:
+        The words without a difference between upper and lower case.
+    """
     text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda found: chr(int(found.group(1), 16)), text)
     text = re.sub(r"\\+[nrt]", " ", text)
     return set(re.findall(r"\w{3,}", text.casefold()))
 
 
 def _words_of(call: ModelCall, mask: np.ndarray, tokenizer) -> set[str]:
-    """The words of the tokens in a mask, without joining parts that are not neighbours."""
+    """Collect the words of the tokens in a mask.
+
+    Parts that are not neighbours are not joined.
+
+    Args:
+        call: The recorded step.
+        mask: The mask over its prompt.
+        tokenizer: The tokenizer of the model.
+
+    Returns:
+        The words, see `_words`.
+    """
     edges = np.flatnonzero(np.diff(np.concatenate([[0], mask.astype(np.int8), [0]])))
     parts = (tokenizer.decode(call.prompt_ids[a:b]) for a, b in edges.reshape(-1, 2))
     return _words(" ".join(parts))
 
 
 def only_in_old(call: ModelCall, action: Action, tokenizer) -> list[str]:
-    """The words of an action that an old tool response has, and that are nowhere in what
-    the step sees under Text and Kv. Without the old responses, the agent can know such a
-    detail only from the cache of its own messages."""
+    """Find the words of an action that only an old tool response has.
+
+    They are nowhere in what the step sees under Text and Kv. Without the old responses, the agent
+    can know such a detail only from the cache of its own messages.
+
+    Args:
+        call: The recorded step.
+        action: Its action.
+        tokenizer: The tokenizer of the model.
+
+    Returns:
+        The words, sorted.
+    """
     old = call.source == Source.OLD_TOOL
     used = _words(" ".join(part if isinstance(part, str) else part[1] for part in action.content))
     if not used or not old.any():
@@ -130,9 +236,28 @@ def only_in_old(call: ModelCall, action: Action, tokenizer) -> list[str]:
 def describe_step(
     trajectory: Trajectory, index: int, tokenizer, settings: Model, answers: Answers
 ) -> dict:
-    """What the results are broken down by."""
+    """Collect what the results are broken down by.
+
+    Args:
+        trajectory: The recorded task.
+        index: The index of the step.
+        tokenizer: The tokenizer of the model.
+        settings: The settings of the model.
+        answers: Normalizes an answer in plain text, see `Benchmark.answers`.
+
+    Returns:
+        The fields of the file of the step that do not depend on the measured draws.
+    """
 
     def recorded(call: ModelCall) -> Action:
+        """Read the action of a recorded call.
+
+        Args:
+            call: The model call.
+
+        Returns:
+            Its action.
+        """
         finished = len(call.output_ids) > 0 and int(call.output_ids[-1]) in settings.stop_ids
         text = tokenizer.decode(call.output_ids)
         return parse_action(text, finished, settings.chat_format, answers)

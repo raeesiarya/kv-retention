@@ -1,4 +1,9 @@
-"""Write the tasks of SWE-bench Verified to a file, for the recorder. Needs `datasets`."""
+"""Write the tasks of SWE-bench Verified to a file, for the recorder.
+
+    uv run --no-project --with datasets python scripts/export_swebench.py TASKS.jsonl
+
+`kv-retention run` calls this when the file is missing.
+"""
 
 import json
 import os

@@ -1,7 +1,9 @@
 """Check what this machine is missing for a run.
 
-kv-retention doctor
-kv-retention doctor --steps record --benchmarks swebench
+    kv-retention doctor
+    kv-retention doctor --steps record --benchmarks swebench
+
+Without options it checks for all steps and benchmarks.
 """
 
 import argparse
@@ -20,13 +22,24 @@ STEPS = ("known", "record", "measure", "evaluate", "report")
 
 @dataclass(frozen=True)
 class Check:
+    """The result of one check."""
+
     name: str
     problem: str | None  # None if all is well
     detail: str = ""
 
 
 def _output(*command: str, text: str = "") -> tuple[bool, str]:
-    """Whether a program succeeded, and what it printed."""
+    """Run a program that only reports something.
+
+    Args:
+        *command: The program and its arguments.
+        text: Its standard input.
+
+    Returns:
+        Whether it succeeded, and what it printed. A program that is missing or takes more than a
+        minute has failed.
+    """
     if not shutil.which(command[0]):
         return False, ""
     try:
@@ -37,22 +50,46 @@ def _output(*command: str, text: str = "") -> tuple[bool, str]:
 
 
 def _program(name: str, problem: str) -> Check:
+    """Check that a program is installed.
+
+    Args:
+        name: The name of the program.
+        problem: What to say if it is missing.
+
+    Returns:
+        The result of the check.
+    """
     path = shutil.which(name)
     return Check(name, None if path else problem, path or "")
 
 
 def gpu_names() -> list[str]:
+    """List the NVIDIA GPUs.
+
+    Returns:
+        The name and memory of every GPU. Empty without a driver.
+    """
     works, text = _output("nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader")
     return [line.strip() for line in text.splitlines() if line.strip()] if works else []
 
 
 def _gpu() -> Check:
+    """Check that there is an NVIDIA GPU.
+
+    Returns:
+        The result of the check.
+    """
     names = gpu_names()
     problem = None if names else "no NVIDIA GPU was found (nvidia-smi)"
     return Check("NVIDIA GPU", problem, "; ".join(names))
 
 
 def _docker() -> Check:
+    """Check that Docker is installed, runs, and can be used by this user.
+
+    Returns:
+        The result of the check.
+    """
     if not shutil.which("docker"):
         return Check("Docker", "not installed, see https://docs.docker.com/engine/install")
     problem = "installed, but it does not run or this user may not use it (docker info)"
@@ -60,12 +97,24 @@ def _docker() -> Check:
 
 
 def java_version(text: str) -> int:
-    """From the output of java -version. Old ones are called 1.8."""
+    """Read the major version from the output of `java -version`.
+
+    Args:
+        text: The output. Old versions are called 1.8.
+
+    Returns:
+        The version, or 0 if there is none in the text.
+    """
     found = re.search(r'version "(?:1\.)?(\d+)', text)
     return int(found.group(1)) if found else 0
 
 
 def _java() -> Check:
+    """Check that Java is installed, in version 21 or later.
+
+    Returns:
+        The result of the check.
+    """
     works, text = _output("java", "-version")
     version = java_version(text) if works else 0
     problem = None if version >= 21 else f"Java 21 is needed, found {version or 'none'}"
@@ -73,6 +122,11 @@ def _java() -> Check:
 
 
 def _compiler() -> Check:
+    """Check that one of the usual compilers knows C++20.
+
+    Returns:
+        The result of the check.
+    """
     program = "#include <concepts>\nstatic_assert(std::integral<int>);\nint main() {}\n"
     options = ("-std=c++20", "-fsyntax-only", "-x", "c++", "-")
     for name in ("c++", "g++", "clang++"):
@@ -82,12 +136,25 @@ def _compiler() -> Check:
 
 
 def _packages() -> Check:
+    """Check that the Python packages of the extra `gpu` are installed.
+
+    Returns:
+        The result of the check.
+    """
     missing = [n for n in ("torch", "tvm_ffi") if importlib.util.find_spec(n) is None]
     problem = f"{', '.join(missing)} missing, run: uv sync --extra gpu" if missing else None
     return Check("Python packages for the GPU", problem)
 
 
 def _submodule(name: str) -> Check:
+    """Check that a submodule was downloaded.
+
+    Args:
+        name: Its directory in third_party.
+
+    Returns:
+        The result of the check.
+    """
     directory = paths.THIRD_PARTY / name
     there = directory.is_dir() and any(directory.iterdir())
     problem = None if there else f"run: git submodule update --init third_party/{name}"
@@ -108,6 +175,15 @@ AKV = ("gpu", "git", "rust", "c++", "packages", "submodule:AKV")
 
 
 def requirements(steps: Iterable[str], benchmarks: Iterable) -> list[str]:
+    """List what some steps of a run need.
+
+    Args:
+        steps: Names from `STEPS`.
+        benchmarks: The benchmarks of the run.
+
+    Returns:
+        Names from `CHECKS`, or `submodule:NAME`, without repetition.
+    """
     needed = ["uv"]
     if {"known", "measure"} & set(steps):
         needed += AKV
@@ -118,11 +194,16 @@ def requirements(steps: Iterable[str], benchmarks: Iterable) -> list[str]:
     return list(dict.fromkeys(needed))
 
 
-def is_known(requirement: str) -> bool:
-    return requirement in CHECKS or requirement.startswith("submodule:")
-
-
 def examine(steps: Iterable[str], benchmarks: Iterable) -> list[Check]:
+    """Check everything that some steps of a run need.
+
+    Args:
+        steps: Names from `STEPS`.
+        benchmarks: The benchmarks of the run.
+
+    Returns:
+        One result per requirement.
+    """
     return [
         _submodule(name.removeprefix("submodule:"))
         if name.startswith("submodule:")
@@ -132,6 +213,14 @@ def examine(steps: Iterable[str], benchmarks: Iterable) -> list[Check]:
 
 
 def main(arguments: list[str] | None = None) -> None:
+    """Print what is there and what is missing.
+
+    Args:
+        arguments: The options. Those of the process if None.
+
+    Raises:
+        SystemExit: Always, with status 1 if something is missing.
+    """
     from kv_retention.benchmarks import benchmarks
 
     parser = argparse.ArgumentParser(

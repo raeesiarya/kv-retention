@@ -44,7 +44,14 @@ INK, SECONDARY, GRID = "#191919", "#666666", "#e4e4e4"
 
 
 def load_reports(run: Path) -> list[dict]:
-    """The reports with their benchmark and model, in the order of the names."""
+    """Read the reports of a run.
+
+    Args:
+        run: Directory of the run.
+
+    Returns:
+        The reports with their `benchmark` and `model`, in the order of the names.
+    """
     found = []
     for path in sorted(run.glob("results/*/report.json")):
         config = json.loads((path.parent / "config.json").read_text(encoding="utf-8"))
@@ -55,6 +62,12 @@ def load_reports(run: Path) -> list[dict]:
 
 
 def write_csv(reports: list[dict], path: Path) -> None:
+    """Write every main estimate to a CSV file, one per line.
+
+    Args:
+        reports: The reports from `load_reports`.
+        path: The file to write.
+    """
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
         columns = "benchmark model steps trajectories quantity estimate lower upper"
@@ -67,6 +80,14 @@ def write_csv(reports: list[dict], path: Path) -> None:
 
 
 def _shown(value: dict | None) -> str:
+    """Write an estimate for a table.
+
+    Args:
+        value: The estimate and its interval, or None if it was not measured.
+
+    Returns:
+        The estimate with its interval if there is one, or a dash without an estimate.
+    """
     if not value or value["estimate"] is None:
         return "–"
     if value["interval"] is None:
@@ -76,6 +97,14 @@ def _shown(value: dict | None) -> str:
 
 
 def make_markdown(reports: list[dict]) -> str:
+    """Write the main results and the warnings as Markdown.
+
+    Args:
+        reports: The reports from `load_reports`.
+
+    Returns:
+        The text of summary.md.
+    """
     header = ["benchmark", "model", "steps", *COLUMNS.values()]
     lines = [f"| {' | '.join(header)} |", f"|{' --- |' * len(header)}"]
     for report in reports:
@@ -106,6 +135,16 @@ def make_markdown(reports: list[dict]) -> str:
 
 
 def _panels(reports: list[dict], width: float, height: float):
+    """Create a figure with one panel per benchmark.
+
+    Args:
+        reports: The reports from `load_reports`.
+        width: The width of one panel in inches.
+        height: The height of the figure in inches.
+
+    Returns:
+        The figure, and its axes by benchmark.
+    """
     import matplotlib
 
     matplotlib.use("Agg")
@@ -130,6 +169,14 @@ def _panels(reports: list[dict], width: float, height: float):
 
 
 def _save(figure, axes: dict, models: list[str], out: Path) -> None:
+    """Add the legend, write a figure as PDF and PNG, and close it.
+
+    Args:
+        figure: The figure from `_panels`.
+        axes: Its axes by benchmark.
+        models: All models, in the order of their colors.
+        out: The files to write, without a suffix.
+    """
     from matplotlib import pyplot
 
     handles = {}
@@ -151,6 +198,15 @@ def _save(figure, axes: dict, models: list[str], out: Path) -> None:
 
 
 def _style(models: list[str], model: str) -> dict:
+    """Choose the color and marker of a model.
+
+    Args:
+        models: All models, in the order of their colors.
+        model: The model to draw.
+
+    Returns:
+        The arguments `color`, `marker` and `label` of a plot.
+    """
     index = models.index(model)
     return {"color": COLORS[index], "marker": MARKERS[index], "label": model}
 
@@ -158,8 +214,16 @@ def _style(models: list[str], model: str) -> dict:
 def _plot_rows(
     reports: list[dict], models: list[str], out: Path, rows: dict[str, str], values, axis_label: str
 ) -> None:
-    """An estimate and its interval for every row. It can be negative, so no bars. `values`
-    gives the estimates of a report under the keys of `rows`, which holds the labels."""
+    """Plot an estimate and its interval for every row. It can be negative, so no bars.
+
+    Args:
+        reports: The reports from `load_reports`.
+        models: All models, in the order of their colors.
+        out: The files to write, without a suffix.
+        rows: The labels of the rows, by key.
+        values: Gives the estimates of a report under the keys of `rows`.
+        axis_label: The label of the horizontal axis.
+    """
     figure, axes = _panels(reports, 3.6, 0.9 + 0.55 * len(rows) + 0.2 * len(models))
     for report in reports:
         axis, model = axes[report["benchmark"]], report["model"]
@@ -190,24 +254,63 @@ def _plot_rows(
 
 
 def plot_parts(reports: list[dict], models: list[str], out: Path) -> None:
+    """Plot what brings the action to that of Full.
+
+    Args:
+        reports: The reports from `load_reports`.
+        models: All models, in the order of their colors.
+        out: The files to write, without a suffix.
+    """
+
     def values(report: dict) -> dict:
+        """Select the estimates that the rows show.
+
+        Args:
+            report: One of the reports.
+
+        Returns:
+            The main estimates by name.
+        """
         return report["main"]["estimates"]
 
     _plot_rows(reports, models, out, PART_LABELS, values, "closer to Full")
 
 
 def _restore_errors(report: dict) -> dict[str, dict]:
-    """The error of a restore by causal prefill, for the two kinds of steps."""
+    """Return the error of a restore by causal prefill, for the two kinds of steps.
+
+    Args:
+        report: One of the reports.
+
+    Returns:
+        The estimate of `nu_distance` by kind of step. Empty if the report has no such breakdown.
+    """
     groups = report["breakdowns"].get("detail", {})
     return {name: group["estimates"]["nu_distance"] for name, group in groups.items()}
 
 
 def plot_restore(reports: list[dict], models: list[str], out: Path) -> None:
+    """Plot the error of restoring a cache by causal prefill, by kind of step.
+
+    Args:
+        reports: The reports from `load_reports`.
+        models: All models, in the order of their colors.
+        out: The files to write, without a suffix.
+    """
     label = "distance between Text and Kv"
     _plot_rows(reports, models, out, DETAIL_LABELS, _restore_errors, label)
 
 
 def _depth_points(estimates: dict) -> dict[str, dict]:
+    """Collect the distance to Full by the number of visible old tool responses.
+
+    Args:
+        estimates: The main estimates of a report.
+
+    Returns:
+        The estimates by number, in ascending order. 0 is Kv. Numbers without an estimate are left
+        out.
+    """
     points = {"0": estimates.get("distance_kv")}
     names = [name for name in estimates if name.startswith("distance_depth_")]
     for name in sorted(names, key=lambda name: int(name.rsplit("_", 1)[1])):
@@ -216,7 +319,16 @@ def _depth_points(estimates: dict) -> dict[str, dict]:
 
 
 def plot_depth(reports: list[dict], models: list[str], out: Path) -> bool:
-    """Whether depth was measured, so that there is something to show."""
+    """Plot the distance to Full as a function of the visible tool responses.
+
+    Args:
+        reports: The reports from `load_reports`.
+        models: All models, in the order of their colors.
+        out: The files to write, without a suffix.
+
+    Returns:
+        Whether depth was measured, so that there is something to show.
+    """
     curves = [(report, _depth_points(report["main"]["estimates"])) for report in reports]
     curves = [(report, points) for report, points in curves if len(points) > 1]
     if not curves:
@@ -250,6 +362,14 @@ def plot_depth(reports: list[dict], models: list[str], out: Path) -> bool:
 
 
 def main(arguments: list[str] | None = None) -> None:
+    """Write the tables and figures of a run, and print the summary.
+
+    Args:
+        arguments: The options. Those of the process if None.
+
+    Raises:
+        SystemExit: If the run has no reports yet.
+    """
     parser = argparse.ArgumentParser(
         prog="kv-retention summary", description="Compare all models and benchmarks of a run."
     )

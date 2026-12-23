@@ -9,7 +9,11 @@ from kv_retention.benchmarks.base import Benchmark
 
 @cache
 def benchmarks() -> dict[str, Benchmark]:
-    """All benchmarks of this directory, by name."""
+    """Return all benchmarks of this directory, by name.
+
+    Returns:
+        One instance of every subclass of `Benchmark`, sorted by name.
+    """
     for module in pkgutil.iter_modules(__path__):
         importlib.import_module(f"{__name__}.{module.name}")
     found = [b() for b in Benchmark.__subclasses__() if b.__module__.startswith(__name__)]
