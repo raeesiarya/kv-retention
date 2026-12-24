@@ -26,6 +26,7 @@ action needs k of them.
 
 import argparse
 import json
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -34,9 +35,10 @@ import numpy as np
 from kv_retention.actions.parse import normalize_answer, normalize_arguments
 from kv_retention.cache.conditions import depth_conditions, four_conditions
 from kv_retention.measure.akv import sample_step
+from kv_retention.measure.steps import positive
 from kv_retention.models import ConfigError, Model, find_config, load_tokenizer
 from kv_retention.progress import bar
-from kv_retention.serving.akv import Akv
+from kv_retention.serving.akv import NEVER, Akv, compile_program
 from kv_retention.trajectories.partition import harness_messages, partition
 from kv_retention.trajectories.store import ModelCall, write_json
 
@@ -212,17 +214,20 @@ def check_known_answers(
     settings: Model,
     tasks: int = 25,
     seed: int = 0,
+    workers: int = 1,
 ) -> dict:
     """Measure how often each condition submits the right code.
 
     The raw task is also run at every known depth.
 
     Args:
-        sample: `sample(call, conditions, name)` returns the actions of every condition.
+        sample: `sample(call, conditions, name)` returns the actions of every condition. It is
+            called from several threads if there are several workers.
         tokenizer: The tokenizer of the model.
         settings: The settings of the model.
         tasks: The number of tasks per design.
         seed: The seed of the tasks.
+        workers: Tasks that are measured at the same time. The server batches their requests.
 
     Returns:
         For every design the number of `draws`, the share that is `right` by condition, and
@@ -231,10 +236,8 @@ def check_known_answers(
     random = np.random.default_rng([seed, 2])
     variants = [(design, design, 1) for design in RIGHT]
     variants += [(f"raw at depth {depth}", "raw", depth) for depth in KNOWN_DEPTHS]
-    results = {}
-    shown = bar(total=len(variants) * tasks, desc="known tasks", unit="task", leave=False)
+    jobs = []
     for name, design, depth in variants:
-        right: dict[str, list[bool]] = {}
         for number in range(tasks):
             task = make_task(design, random, depth=depth)
             call = as_call(task, tokenizer, settings)
@@ -245,19 +248,35 @@ def check_known_answers(
                     for c in depth_conditions(call.source, call.turn)
                     if int(c.name.removeprefix("depth_")) in KNOWN_DEPTHS
                 ]
-            for condition, actions in sample(call, conditions, f"{name}/{number}").items():
-                submitted = [_submits(action, task.code) for action in actions]
-                right.setdefault(condition, []).extend(submitted)
-            shown.update()
+            jobs.append((name, task, (call, conditions, f"{name}/{number}")))
+
+    right: dict[str, dict[str, list[bool]]] = {name: {} for name, _, _ in variants}
+    with (
+        bar(total=len(jobs), desc="known tasks", unit="task", leave=False) as shown,
+        ThreadPoolExecutor(workers) as pool,
+    ):
+        running = {pool.submit(sample, *arguments): (name, task) for name, task, arguments in jobs}
+        try:
+            for finished in as_completed(running):
+                name, task = running[finished]
+                for condition, actions in finished.result().items():
+                    submitted = [_submits(action, task.code) for action in actions]
+                    right[name].setdefault(condition, []).extend(submitted)
+                shown.update()
+        except BaseException:
+            pool.shutdown(cancel_futures=True)
+            raise
+
+    results = {}
+    for name, design, depth in variants:
         expected = dict(RIGHT[design])
         if name != design:
             expected |= {f"depth_{k}": k >= depth for k in KNOWN_DEPTHS}
         results[name] = {
-            "draws": len(right["full"]),
-            "right": {condition: float(np.mean(x)) for condition, x in right.items()},
+            "draws": len(right[name]["full"]),
+            "right": {condition: float(np.mean(x)) for condition, x in right[name].items()},
             "expected": expected,
         }
-    shown.close()
     return results
 
 
@@ -295,6 +314,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--server", default="http://localhost:30000", help="of AKV")
+    parser.add_argument("--workers", type=positive, default=8, help="tasks at the same time")
     args = parser.parse_args(arguments)
     try:
         model = find_config(args.model)
@@ -328,7 +348,9 @@ def main(arguments: list[str] | None = None) -> None:
         )
         return {condition: actions for condition, (actions, _) in sampled.items()}
 
-    answers = check_known_answers(sample, tokenizer, settings, args.tasks, args.seed)
+    # Builds the compiler once, before the threads need it.
+    compile_program(np.array([0]), np.array([NEVER]))
+    answers = check_known_answers(sample, tokenizer, settings, args.tasks, args.seed, args.workers)
     result = {"model": model.name, "seed": args.seed, "answers": answers}
     args.out.parent.mkdir(parents=True, exist_ok=True)
     write_json(args.out, result)

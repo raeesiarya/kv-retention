@@ -22,7 +22,7 @@ fi
 
 say "Ubuntu packages"
 sudo apt-get update
-apt_install build-essential ca-certificates curl git rsync openjdk-21-jre-headless
+apt_install build-essential ca-certificates curl git rsync openjdk-21-jdk-headless
 command -v docker >/dev/null || apt_install docker.io
 
 restart=

@@ -107,6 +107,8 @@ def test_known_answers(fake, tokenizers, name):
         return {condition: actions for condition, (actions, _) in sampled.items()}
 
     results = check_known_answers(sample, tokenizer, settings, tasks=2)
+    # The same tasks and results, in whatever order they finish
+    assert check_known_answers(sample, tokenizer, settings, tasks=2, workers=4) == results
     assert len(results) == 6
     for design, result in results.items():
         for condition, expected in result["expected"].items():

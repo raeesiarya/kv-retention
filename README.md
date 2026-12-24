@@ -23,7 +23,7 @@ The context of an agent grows with every tool response. To save GPU memory, serv
 | Reports, figures and tests | [uv](https://docs.astral.sh/uv/) and git |
 | A run | also Linux with an NVIDIA GPU (driver 580 or later), the CUDA 13 toolkit, Rust and a C++20 compiler |
 | SWE-bench Verified | also Docker |
-| BrowseComp-Plus | also Java 21 |
+| BrowseComp-Plus | also the Java 21 development kit (JDK) |
 
 ## Install
 

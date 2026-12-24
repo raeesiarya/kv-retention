@@ -99,28 +99,30 @@ def _docker() -> Check:
 
 
 def java_version(text: str) -> int:
-    """Read the major version from the output of `java -version`.
+    """Read the major version from the output of `javac -version`.
 
     Args:
-        text: The output. Old versions are called 1.8.
+        text: The output, such as `javac 21.0.2`. Old versions are called 1.8.
 
     Returns:
         The version, or 0 if there is none in the text.
     """
-    found = re.search(r'version "(?:1\.)?(\d+)', text)
+    found = re.search(r"javac (?:1\.)?(\d+)", text)
     return int(found.group(1)) if found else 0
 
 
 def _java() -> Check:
-    """Check that Java is installed, in version 21 or later.
+    """Check that the Java development kit is installed, in version 21 or later.
+
+    The search of BrowseComp-Plus finds Java through its compiler, so `java` alone is not enough.
 
     Returns:
         The result of the check.
     """
-    works, text = _output("java", "-version")
+    works, text = _output("javac", "-version")
     version = java_version(text) if works else 0
-    problem = None if version >= 21 else f"Java 21 is needed, found {version or 'none'}"
-    return Check("Java 21", problem, str(version))
+    problem = None if version >= 21 else f"the JDK 21 is needed (javac), found {version or 'none'}"
+    return Check("Java 21 JDK", problem, str(version))
 
 
 def _compiler() -> Check:
