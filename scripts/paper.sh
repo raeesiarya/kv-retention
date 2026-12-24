@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # The runs of the paper: all three models on both benchmarks, with 10 random steps per task.
+# 16 steps are measured at the same time, since a GPU with 80 GB has room for them.
 #
 #   scripts/paper.sh --tasks 5 --name pilot
 #   scripts/paper.sh --tasks 50
@@ -30,4 +31,4 @@ fi
 exec uv run --extra gpu kv-retention run --name paper \
   --models gpt-oss-20b Qwen3-30B-A3B-Thinking-2507 Tongyi-DeepResearch-30B-A3B \
   --benchmarks swebench browsecomp \
-  --steps-per-task 10 "$@"
+  --steps-per-task 10 --measure-workers 16 "$@"
