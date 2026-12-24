@@ -106,10 +106,14 @@ def main(arguments: list[str] | None = None) -> None:
     except ConfigError as error:
         parser.error(str(error))
     port = args.port or PORTS[args.system]
+    variables = dict(os.environ)
     if args.system == "vllm":
         command = vllm_command(model, port, args.context_length, args.vllm_version, options)
     else:
         environment = args.data_dir.resolve() / "akv-environment"
         install_akv(environment)
         command = akv_command(model, port, args.context_length, environment, options)
-    os.execvp(command[0], command)
+        # As if the environment was activated: AKV starts programs from it, such as ninja.
+        variables["VIRTUAL_ENV"] = str(environment)
+        variables["PATH"] = f"{environment / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+    os.execvpe(command[0], command, variables)
