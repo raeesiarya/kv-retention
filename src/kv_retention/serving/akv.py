@@ -1,9 +1,9 @@
 """Conditions as requests to AKV, the serving system of Cache Engineering.
 
-The server is not modified. Its /generate endpoint takes the token ids of a prompt together
-with a context program, which says when tokens are dropped from the KV cache. The program is
-compiled by the code of AKV. The prompt is therefore exactly the recorded one, and no chat
-template is rendered again.
+The server computes what AKV computes, see `patch_sglang` in serve.py. Its /generate endpoint
+takes the token ids of a prompt together with a context program, which says when tokens are
+dropped from the KV cache. The program is compiled by the code of AKV. The prompt is therefore
+exactly the recorded one, and no chat template is rendered again.
 """
 
 import json

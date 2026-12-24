@@ -18,7 +18,7 @@ uv run kv-retention measure results/NAME/trajectories/RUN results/NAME/results/R
 uv run kv-retention report results/NAME/results/RUN --known known.json
 ```
 
-The server runs the unmodified code of AKV. A request holds the recorded token ids and a program that says when tokens are dropped, compiled by AKV's own compiler. No chat template is rendered again. `measure` stores one file per step and continues where it stopped.
+The server runs the code of AKV. One small patch, `third_party/akv-gpt-oss-a100.patch`, makes gpt-oss read prompts 13 times faster on an A100 and does not change the outputs. A request holds the recorded token ids and a program that says when tokens are dropped, compiled by AKV's own compiler. No chat template is rendered again. `measure` stores one file per step and continues where it stopped.
 
 ## Conditions
 

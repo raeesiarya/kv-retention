@@ -18,6 +18,8 @@ from kv_retention.models import ConfigError, ModelConfig, find_config
 VLLM_VERSION = "0.35.0"
 CONTEXT_LENGTH = 131_072  # the limit of gpt-oss
 PORTS = {"vllm": 8000, "akv": 30000}
+SGLANG = paths.THIRD_PARTY / "AKV" / "akv" / "system" / ".sglang"  # AKV builds it
+SPEED_PATCH = paths.THIRD_PARTY / "akv-gpt-oss-a100.patch"
 
 
 def vllm_command(
@@ -60,14 +62,49 @@ def akv_command(
     return [*command, "--context-length", str(context_length), *model.akv_options, *options]
 
 
+def patch_sglang(source: Path, undo: bool = False) -> None:
+    """Apply the patch that only makes gpt-oss faster on an A100, if it is not applied yet.
+
+    Args:
+        source: The copy of SGLang that AKV builds.
+        undo: Remove the patch instead.
+
+    Raises:
+        RuntimeError: If the patch does not fit.
+    """
+
+    def git_apply(*options: str) -> bool:
+        """Run git apply with the patch.
+
+        Args:
+            *options: The options.
+
+        Returns:
+            Whether it succeeded.
+        """
+        command = ["git", "apply", *options, str(SPEED_PATCH)]
+        return subprocess.run(command, cwd=source, capture_output=True).returncode == 0
+
+    direction = ["--reverse"] if undo else []
+    if git_apply(*direction):
+        return
+    if not git_apply("--check", *([] if undo else ["--reverse"])):
+        raise RuntimeError(f"{SPEED_PATCH} does not fit {source}")
+
+
 def install_akv(environment: Path) -> None:
     """Install AKV in an environment of its own, once. Compiles Rust and C++.
+
+    The speed patch is applied in any case, also to an older installation.
 
     Args:
         environment: Directory of the environment.
     """
     if (environment / "installed").exists():
+        patch_sglang(SGLANG)
         return
+    if SGLANG.exists():
+        patch_sglang(SGLANG, undo=True)  # AKV refuses to build changed files
     subprocess.run(
         ["uv", "venv", "--python", "3.12", "--allow-existing", str(environment)], check=True
     )
@@ -76,6 +113,7 @@ def install_akv(environment: Path) -> None:
         env=os.environ | {"VIRTUAL_ENV": str(environment)},
         check=True,
     )
+    patch_sglang(SGLANG)
     (environment / "installed").touch()
 
 

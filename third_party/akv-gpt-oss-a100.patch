@@ -1,0 +1,35 @@
+Read prompts 13x faster with gpt-oss on an A100. The outputs are the same.
+
+Triton chooses a slow kernel for the experts of gpt-oss (MXFP4) on this generation of GPUs. AKV
+corrects this for few tokens only. Seconds to read 8192 tokens on an A100 80GB PCIe: 13.1 before,
+1.0 with this patch. The log probabilities of a fixed text did not change.
+
+`kv-retention serve akv` applies it to the copy of SGLang that AKV builds.
+
+diff --git a/python/sglang/srt/layers/moe/fused_moe_triton/triton_kernels_moe.py b/python/sglang/srt/layers/moe/fused_moe_triton/triton_kernels_moe.py
+index e1bad71..fdc18ba 100644
+--- a/python/sglang/srt/layers/moe/fused_moe_triton/triton_kernels_moe.py
++++ b/python/sglang/srt/layers/moe/fused_moe_triton/triton_kernels_moe.py
+@@ -47,16 +47,20 @@ def _small_ampere_mxfp4_warps(hidden_states, weight, metadata, active_experts):
+     tune = (
+         get_platform().device_sm == 80
+         and weight.dtype == FP4
+-        and expected <= 64
+         and previous is None
++        and "block_m" not in constraints
+     )
+     present = "num_warps" in constraints
+-    if tune:
++    if tune and expected <= 16:
+         update_opt_flags_constraints({"num_warps": 4})
++    elif tune:
++        # The default tiles of 128 rows, and 64 rows with four warps, are 13x slower on an A100.
++        update_opt_flags_constraints({"block_m": 64, "num_warps": 8})
+     try:
+         yield
+     finally:
+         if tune:
++            constraints.pop("block_m", None)
+             if present:
+                 update_opt_flags_constraints({"num_warps": previous})
+             else:

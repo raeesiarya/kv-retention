@@ -1,6 +1,6 @@
 """Measure all steps of a recorded run in AKV.
 
-Every condition gets independent draws from an unmodified server, and the results are
+Every condition gets independent draws from the server, and the results are
 distributions of the action.
 
 A run that was interrupted continues where it stopped.

@@ -1,5 +1,8 @@
 import os
 import shutil
+import subprocess
+
+import pytest
 
 from kv_retention.models import find_config
 from kv_retention.serving import serve
@@ -44,3 +47,31 @@ def test_akv_finds_the_programs_of_its_environment(tmp_path, monkeypatch):
     assert variables["PATH"].endswith(os.environ["PATH"])
     serve.main(["vllm", "gpt-oss-20b"])
     assert started[1][2] == dict(os.environ)
+
+
+def test_the_speed_patch_is_applied_once(tmp_path):
+    """Apply the patch to the lines that it expects, again without effect, and remove it.
+
+    Args:
+        tmp_path: A directory for this test.
+    """
+    patch = serve.SPEED_PATCH.read_text()
+    name = patch.split("+++ b/")[1].splitlines()[0]
+    # Every hunk without the added lines is what the patch expects.
+    hunks = [hunk.split("\n", 1)[1] for hunk in patch.split("\n@@ ")[1:]]
+    lines = [line for hunk in hunks for line in hunk.splitlines()]
+    before = "".join(f"{line[1:]}\n" for line in lines if not line.startswith("+"))
+    after = "".join(f"{line[1:]}\n" for line in lines if not line.startswith("-"))
+    file = tmp_path / name
+    file.parent.mkdir(parents=True)
+    file.write_text(before)
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    for _ in range(2):
+        serve.patch_sglang(tmp_path)
+        assert file.read_text() == after != before
+    for _ in range(2):
+        serve.patch_sglang(tmp_path, undo=True)
+        assert file.read_text() == before
+    file.write_text("something else\n")
+    with pytest.raises(RuntimeError, match="does not fit"):
+        serve.patch_sglang(tmp_path)
