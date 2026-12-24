@@ -164,6 +164,8 @@ def _packages() -> Check:
         The result of the check.
     """
     missing = [n for n in ("torch", "tvm_ffi") if importlib.util.find_spec(n) is None]
+    # A program, which tvm_ffi starts
+    missing += [] if shutil.which("ninja") else ["ninja"]
     problem = f"{', '.join(missing)} missing, run: uv sync --extra gpu" if missing else None
     return Check("Python packages for the GPU", problem)
 

@@ -25,12 +25,12 @@ kv-retention = "kv_retention.cli:main"
 gpu = [
     "torch>=2.4",
     "transformers>=5.27",
-    "apache-tvm-ffi==0.1.11",  # the compiler of AKV
+    "apache-tvm-ffi[cpp]==0.1.11",  # the compiler of AKV, with ninja
 ]
 
 [dependency-groups]
 agents = [
-    "apache-tvm-ffi==0.1.11",
+    "apache-tvm-ffi[cpp]==0.1.11",
     "mini-swe-agent==3.1.0",
     "qwen-agent[mcp]==0.0.27",
     "soundfile>=0.12",
