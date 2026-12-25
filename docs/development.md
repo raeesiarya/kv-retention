@@ -25,7 +25,7 @@ src/kv_retention/
   measure/        the measurement in AKV, estimators
   calibration/    tasks with a known answer, control conditions
   cache/          the conditions
-  actions/        when two outputs are the same action
+  actions/        the action of an output, and how similar two actions are
   analysis/       reports, summary and figures
 tests/            one directory per directory of src/kv_retention, with the shared code on top
 configs/models/   one file per model

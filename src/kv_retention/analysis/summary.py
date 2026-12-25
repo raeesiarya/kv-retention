@@ -20,7 +20,8 @@ from pathlib import Path
 from kv_retention.trajectories.recording import read_recording
 
 COLUMNS = {
-    "self_full": "Full agrees with itself",
+    "self_full": "similarity of two draws of Full",
+    "exact_self_full": "two draws of Full are equal",
     "distance_new": "distance of New",
     "part_text": "from the text",
     "part_cache": "from the cache",

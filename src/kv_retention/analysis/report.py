@@ -14,7 +14,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from kv_retention.cache.conditions import ORDER
-from kv_retention.measure.estimators import PARTS, estimate
+from kv_retention.measure.estimators import MEASURES, PARTS, estimate
 from kv_retention.progress import bar
 from kv_retention.trajectories.store import write_json
 
@@ -26,12 +26,12 @@ LENGTH_BINS = (0, 4096, 8192, 16384, 32768, 65536)
 WARN_ERROR = 0.05
 WARN_KNOWN = 0.9
 WARN_SOLVED = 0.5
-WARN_SELF = 0.1  # below this, actions hardly repeat and their distance says little
+WARN_SELF = 0.1  # below this, actions share few words and their distance says little
 
 
 DISTRIBUTIONS = [
     f"{prefix}{quantity}"
-    for prefix in ("", "tool_")
+    for prefix in MEASURES
     for quantity in (
         "self_full",
         *(f"distance_{name}" for name in ORDER[:3]),
@@ -104,7 +104,7 @@ def warnings(main: dict, known: dict | None) -> list[str]:
     repeated = values.get("self_full")
     if repeated and repeated["estimate"] < WARN_SELF:
         found.append(
-            f"two draws of Full agree in {repeated['estimate']:.1%} of the pairs only, so the "
+            f"two draws of Full share only {repeated['estimate']:.1%} of their words, so the "
             "distances are small for any condition: use the tool_ values (self_full)"
         )
     again = values.get("distance_full_again")
@@ -226,9 +226,10 @@ def main(arguments: list[str] | None = None) -> None:
     distances = ("distance_depth_", "distance_rolling_", "loss_distance_", "restored_")
     sections = {
         "What brings the action to that of Full (sums to distance_new)": PARTS,
+        "The same for exact actions": [f"exact_{name}" for name in PARTS],
         "The same for the tool": [f"tool_{name}" for name in PARTS],
         "Distribution of the action against Full": DISTRIBUTIONS,
-        "Restoring by causal prefill": ("nu_distance", "tool_nu_distance"),
+        "Restoring by causal prefill": [f"{prefix}nu_distance" for prefix in MEASURES],
         "Depth and rolling cache": [n for n in result["estimates"] if n.startswith(distances)],
         "Calibration": (
             "distance_full_again",

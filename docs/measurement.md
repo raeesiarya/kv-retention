@@ -31,17 +31,19 @@ The server runs the code of AKV. One small patch, `third_party/akv-gpt-oss-a100.
 
 ## Actions
 
-- Tool calls are compared by name and arguments, as JSON with sorted keys. White space is removed at the ends of strings only.
-- Answers are compared on the field `Exact Answer`, which the prompt of BrowseComp-Plus asks for, normalized as in the evaluation of SQuAD.
-- An output without a valid action is the action `malformed`. For mini-swe-agent this includes every output without a tool call. Two `malformed` actions agree, so the report gives their share (`malformed_*`).
+- The similarity of two actions is the share of their words that both have: the number of shared words divided by the number of words in at least one of them (the Jaccard index). Words are the letters and digits in the values of the arguments or in the answer, in lower case. A tool call and an answer have similarity 0.
+- Names of tools do not count, because gpt-oss sometimes adds the channel to them (`searchcommentary`).
+- Every quantity is also reported for exact actions (`exact_*`). Tool calls are then compared by name and arguments, as JSON with sorted keys. White space is removed at the ends of strings only.
+- Of an answer, only the field `Exact Answer`, which the prompt of BrowseComp-Plus asks for, is compared, normalized as in the evaluation of SQuAD.
+- An output without a valid action is the action `malformed`. For mini-swe-agent this includes every output without a tool call. Two `malformed` actions have similarity 1, so the report gives their share (`malformed_*`).
 - Every quantity is also reported for the tool alone, with any arguments (`tool_*`). For a shell the tool is the program that is run, such as `bash:grep`.
 
 ## Quantities
 
-- Every condition has 16 independent draws. `self_c` is how often two draws of `c` agree.
-- `distance_c` is half the squared distance between the distributions of `c` and `Full`: 0 if they are equal, and 1 if each always gives one action and these differ. The estimate has no bias from few draws, so it can be slightly negative.
+- Every condition has 16 independent draws. `self_c` is the mean similarity of two draws of `c`, and `exact_self_c` is how often they are equal.
+- `distance_c` is the mean similarity of two draws within `c` and within `Full`, minus the mean similarity between the two: 0 if the distributions are equal, and 1 if each always gives one action and these share no words. For `exact_*` it is half the squared distance between the distributions. The estimate has no bias from few draws, so it can be slightly negative.
 - `part_text`, `part_cache` and `part_responses` divide `distance_new` as described above. A part can be negative, if more context moves the action away from that of `Full`.
-- Distances are small if the actions hardly ever repeat (`self_full` near 0). Then `tool_*` is the one to read, or `overlap_c`, which divides by how often actions repeat: 1 if the distributions are equal, 0 if they share no action.
+- Distances are small if two draws of the same condition share few words (`self_full` near 0). Then `tool_*` is the one to read, or `overlap_c`, which divides the similarity between the conditions by that within them: 1 if the distributions are equal, 0 if they share no words.
 - `nu_distance` is the distance between `Text` and `Kv`: the error of restoring a cache by causal prefill instead of exactly.
 - `distance_depth_k` and `restored_k` give the distance as a function of the restored tokens. `loss_distance_rolling_12` is what the rolling cache loses against `depth_11`, which shows the same tokens without earlier drops.
 - The breakdown `detail` divides the steps by the recorded action. `only in old`: it has a word of at least three characters that an old tool response has, and that is nowhere in what `Text` and `Kv` show (`only_in_old` in the file of the step lists them). There the cache is the only other place the detail could come from. `restore.pdf` compares `nu_distance` between the two groups. The groups do not depend on the measured draws.

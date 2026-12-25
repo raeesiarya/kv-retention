@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from kv_retention.measure.estimators import estimate, matches
+from kv_retention.measure.estimators import agreement, estimate
 from tests.measured import make_step
 
 
@@ -66,8 +66,9 @@ def test_same_tool_with_other_arguments():
 
 def test_distance_by_hand():
     """Compute agreement, distance and overlap from few draws."""
-    assert matches(list("aab"), list("aab")) == pytest.approx(1 / 3)
-    assert matches(list("aab"), list("bba")) == pytest.approx(5 / 6 - 1 / 6)
+    aab, bba = np.array([1, 1, 0]), np.array([0, 0, 1])
+    assert agreement(np.equal.outer(aab, aab)) == pytest.approx(1 / 3)
+    assert agreement(np.equal.outer(aab, bba)) == pytest.approx(4 / 6)
 
     values = estimates(make_step("a", full="aa", kv="aa", text="bb", new="ab"))
     assert values["self_full"] == 1
@@ -75,6 +76,15 @@ def test_distance_by_hand():
     assert (values["distance_text"], values["overlap_text"]) == (1, 0)
     # The estimate has no bias, but it is rough for two draws. The true distance is 0.25.
     assert (values["distance_new"], values["overlap_new"]) == (0, 1)
+
+
+def test_actions_that_share_words():
+    """Actions with a common word are closer than their exact comparison says."""
+    values = estimates(make_step("a", full=["red fox"] * 2, kv=["fox den"] * 2, text=["cat"] * 2))
+    assert (values["self_full"], values["exact_self_full"]) == (1, 1)
+    assert (values["distance_kv"], values["exact_distance_kv"]) == (pytest.approx(2 / 3), 1)
+    assert (values["distance_text"], values["exact_distance_text"]) == (1, 1)
+    assert values["part_cache"] == pytest.approx(1 / 3) and values["exact_part_cache"] == 0
 
 
 def test_restore_error_by_hand():

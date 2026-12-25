@@ -8,10 +8,9 @@ trajectories, because the steps of one trajectory are not independent, and only 
 add up the sums of the trajectories it draws.
 """
 
-import json
-
 import numpy as np
 
+from kv_retention.actions.similarity import identical, word_similarity
 from kv_retention.calibration.controls import POSITIONS, RANDOM
 
 # How much closer to Full each part of the context brings the distribution of the action. The
@@ -22,22 +21,30 @@ PARTS = {
     "part_responses": ("kv", "full"),  # the old tool responses themselves
 }
 
+# How two draws are compared, by the prefix of the estimates: the field of the condition and the
+# similarity of all pairs. The first one is the main measure.
+MEASURES = {
+    "": ("actions", word_similarity),
+    "exact_": ("actions", identical),
+    "tool_": ("tools", identical),
+}
 
-def matches(a: list, b: list) -> float:
-    """Estimate how often two different draws give the same action.
 
-    This is an unbiased estimate of the sum of p(x) q(x) over all actions x. Pairs with the same
-    index are left out, so that a condition can be compared with itself.
+def agreement(similarity: np.ndarray) -> float:
+    """Estimate how similar two different draws are on average.
+
+    This is an unbiased estimate of the sum of p(x) q(y) s(x, y) over all actions x and y. Pairs
+    with the same index are left out, so that a condition can be compared with itself.
 
     Args:
-        a: The draws from p.
-        b: As many draws from q.
+        similarity: The similarity s of every draw from p, by row, to every one of as many draws
+            from q.
 
     Returns:
-        The share of the pairs that are equal.
+        The mean similarity of the pairs.
     """
-    equal = np.array([[x == y for y in b] for x in a])
-    return (equal.sum() - np.trace(equal)) / (len(a) * (len(a) - 1))
+    draws = len(similarity)
+    return (similarity.sum() - np.trace(similarity)) / (draws * (draws - 1))
 
 
 def step_values(step: dict) -> dict[str, float]:
@@ -51,12 +58,14 @@ def step_values(step: dict) -> dict[str, float]:
     """
     conditions = step["conditions"]
     values = {"steps": 1.0}
-    for prefix, key in (("", "actions"), ("tool_", "tools")):
-        drawn = {name: [json.dumps(x) for x in c[key]] for name, c in conditions.items()}
-        for name, actions in drawn.items():
-            values[f"{prefix}self_{name}"] = matches(actions, actions)
-            values[f"_{prefix}cross_{name}"] = matches(actions, drawn["full"])
-        values[f"_{prefix}restore"] = matches(drawn["text"], drawn["kv"])
+    for prefix, (field, compare) in MEASURES.items():
+        similarity = compare([x for c in conditions.values() for x in c[field]])
+        ends = np.cumsum([len(c[field]) for c in conditions.values()])
+        rows = dict(zip(conditions, np.split(np.arange(ends[-1]), ends[:-1]), strict=True))
+        for name, own in rows.items():
+            values[f"{prefix}self_{name}"] = agreement(similarity[np.ix_(own, own)])
+            values[f"_{prefix}cross_{name}"] = agreement(similarity[np.ix_(own, rows["full"])])
+        values[f"_{prefix}restore"] = agreement(similarity[np.ix_(rows["text"], rows["kv"])])
     for name, condition in conditions.items():
         malformed = [action[0] == "malformed" for action in condition["actions"]]
         values[f"malformed_{name}"] = np.mean(malformed)
@@ -94,7 +103,7 @@ def derive(total: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         return np.divide(a, b, out=np.full(np.shape(b), np.nan), where=b > 1e-12)
 
     # The distributions of the action under a condition and under Full
-    for prefix in ("", "tool_"):
+    for prefix in MEASURES:
         for name in [
             n.removeprefix(f"_{prefix}cross_") for n in mean if n.startswith(f"_{prefix}cross_")
         ]:
