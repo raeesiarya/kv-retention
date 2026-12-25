@@ -369,6 +369,8 @@ def test_a_dry_run(monkeypatch, capsys, tmp_path):
     assert sum("swebench.harness.run_evaluation" in line for line in lines) == 3
     measured = [line for line in lines if line.startswith("kv-retention measure")]
     assert len(measured) == 6 and all("--workers 12" in line for line in measured)
+    known = [line for line in lines if line.startswith("kv-retention known")]
+    assert len(known) == 3 and all("--workers 12" in line for line in known)
     assert not any("evaluate-browsecomp" in line for line in lines)
 
 

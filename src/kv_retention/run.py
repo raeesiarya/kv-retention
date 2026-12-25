@@ -23,6 +23,7 @@ from kv_retention import doctor, paths, times
 from kv_retention.analysis.report import WARN_KNOWN, WARN_SOLVED
 from kv_retention.benchmarks import benchmarks
 from kv_retention.benchmarks.base import Benchmark, Job
+from kv_retention.calibration.known import WORKERS
 from kv_retention.measure.steps import ANALYSES, positive
 from kv_retention.models import ConfigError, ModelConfig, find_config
 from kv_retention.processes import RunError, Runner, own_command
@@ -224,6 +225,8 @@ class Experiment:
         arguments = [self.model.argument, self.known, "--draws", self.args.draws]
         arguments += ["--server", f"http://localhost:{self.args.akv_port}"]
         arguments += ["--seed", self.args.seed]
+        # A machine with room for more steps also has room for more of these short tasks.
+        arguments += ["--workers", max(WORKERS, self.args.measure_workers)]
         self.runner.run(f"known-{self.model.label}", own_command("known", *arguments))
 
     def _trajectories(self, benchmark: Benchmark) -> Path:

@@ -43,6 +43,7 @@ from kv_retention.trajectories.partition import harness_messages, partition
 from kv_retention.trajectories.store import ModelCall, write_json
 
 KNOWN_DEPTHS = (1, 4)  # some of DEPTHS
+WORKERS = 8  # tasks at the same time, which are short
 # The conditions under which the right answer is possible. The latent task is not decided.
 RIGHT = {
     "reflex": {"new": True, "text": True, "kv": True, "full": True},
@@ -314,7 +315,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max-tokens", type=int, default=2048)
     parser.add_argument("--server", default="http://localhost:30000", help="of AKV")
-    parser.add_argument("--workers", type=positive, default=8, help="tasks at the same time")
+    parser.add_argument("--workers", type=positive, default=WORKERS, help="tasks at the same time")
     args = parser.parse_args(arguments)
     try:
         model = find_config(args.model)
