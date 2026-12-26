@@ -12,6 +12,7 @@ uv.lock
 # Data, model outputs and run artifacts are kept out of git
 data/
 results/
+results_old/
 outputs/
 runs/
 wandb/
