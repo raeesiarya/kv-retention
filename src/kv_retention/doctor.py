@@ -19,7 +19,7 @@ from pathlib import Path
 
 from kv_retention import paths
 
-STEPS = ("known", "record", "measure", "evaluate", "report")
+STEPS = ("known", "record", "measure", "latency", "evaluate", "report")
 
 
 @dataclass(frozen=True)
@@ -212,7 +212,7 @@ def requirements(steps: Iterable[str], benchmarks: Iterable) -> list[str]:
         Names from `CHECKS`, or `submodule:NAME`, without repetition.
     """
     needed = ["uv"]
-    if {"known", "measure"} & set(steps):
+    if {"known", "measure", "latency"} & set(steps):
         needed += AKV
     if "record" in steps:
         needed += ["gpu", *(r for b in benchmarks for r in b.requirements)]

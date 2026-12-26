@@ -161,6 +161,24 @@ def find_config(model: str) -> ModelConfig:
     )
 
 
+def read_model_file(name: str, file: str) -> dict:
+    """Read a JSON file of a model, which is downloaded if necessary.
+
+    Args:
+        name: The name on Hugging Face, or a directory with the model.
+        file: The name of the file.
+
+    Returns:
+        Its content.
+    """
+    path = Path(name) / file
+    if not Path(name).is_dir():
+        from huggingface_hub import hf_hub_download
+
+        path = Path(hf_hub_download(name, file))
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def _generation_config(name: str) -> dict:
     """Read the generation_config.json of a model.
 
@@ -172,31 +190,14 @@ def _generation_config(name: str) -> dict:
     Returns:
         The content of the file, or only `eos_token_id` if the model has no such file.
     """
-
-    def read(file: str) -> dict:
-        """Read a JSON file of the model, which is downloaded if necessary.
-
-        Args:
-            file: The name of the file.
-
-        Returns:
-            Its content.
-        """
-        path = Path(name) / file
-        if not Path(name).is_dir():
-            from huggingface_hub import hf_hub_download
-
-            path = Path(hf_hub_download(name, file))
-        return json.loads(path.read_text(encoding="utf-8"))
-
     from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
 
     try:
-        return read("generation_config.json")
+        return read_model_file(name, "generation_config.json")
     except LocalEntryNotFoundError:
         raise  # there is no connection, so the model may well have the file
     except (EntryNotFoundError, FileNotFoundError):
-        return {"eos_token_id": read("config.json").get("eos_token_id")}
+        return {"eos_token_id": read_model_file(name, "config.json").get("eos_token_id")}
 
 
 @cache

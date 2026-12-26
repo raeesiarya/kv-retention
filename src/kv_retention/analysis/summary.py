@@ -9,14 +9,21 @@ Reads the report of every benchmark and model, and writes to results/NAME/summar
     parts.*       what brings the action to that of Full
     restore.*     the error of restoring a cache by causal prefill, by kind of step
     depth.*       the distance to Full as a function of the visible tool responses
+
+And if `kv-retention latency` was run:
+
+    latency.csv   the time to the first token of every timed step
+    latency.*     that time against the length of the prompt
 """
 
 import argparse
 import csv
 import json
+import statistics
 import sys
 from pathlib import Path
 
+from kv_retention.measure.latency import CASES, cache_size
 from kv_retention.trajectories.recording import read_recording
 
 COLUMNS = {
@@ -135,11 +142,130 @@ def make_markdown(reports: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def load_latency(run: Path) -> list[dict]:
+    """Read the timed restores of a run.
+
+    Args:
+        run: Directory of the run.
+
+    Returns:
+        For every benchmark and model that was timed: its `benchmark` and `model`, the
+        `cache_bytes` of one token, and the `steps` in the order of their prompt lengths. A
+        step has its `tokens` and, per case, the `prompt_tokens`, the median `seconds` and the
+        largest number of `cached_tokens`.
+    """
+    found = []
+    for path in sorted(run.glob("latency/*/config.json")):
+        config = json.loads(path.read_text(encoding="utf-8"))
+        recording = read_recording(path.parent / config["run"])
+        steps = []
+        for file in sorted(path.parent.glob("*/[0-9]*.json")):
+            step = json.loads(file.read_text(encoding="utf-8"))
+            for case in step["cases"].values():
+                case["seconds"] = statistics.median(case["seconds"])
+                case["cached_tokens"] = max(case["cached_tokens"])
+            steps.append(step)
+        steps.sort(key=lambda step: sum(step["tokens"].values()))
+        entry = {"benchmark": recording.benchmark, "model": recording.label, "steps": steps}
+        if steps:
+            found.append(entry | {"cache_bytes": config["cache_bytes"]})
+    return found
+
+
+def write_latency_csv(timed: list[dict], path: Path) -> None:
+    """Write the time to the first token of every timed step to a CSV file.
+
+    Args:
+        timed: The timed restores from `load_latency`.
+        path: The file to write.
+    """
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        columns = "benchmark model task step P S O N case prompt_tokens cached_tokens seconds"
+        writer.writerow(columns.split())
+        for entry in timed:
+            for step in entry["steps"]:
+                row = [entry["benchmark"], entry["model"], step["task"], step["step"]]
+                row += [step["tokens"][source] for source in "PSON"]
+                for name, case in step["cases"].items():
+                    numbers = [case["prompt_tokens"], case["cached_tokens"], case["seconds"]]
+                    writer.writerow([*row, name, *numbers])
+
+
+def latency_markdown(timed: list[dict]) -> str:
+    """Write what a restore after an eviction costs, and what the old tool responses hold.
+
+    Args:
+        timed: The timed restores from `load_latency`.
+
+    Returns:
+        The text for summary.md. Empty if nothing was timed.
+    """
+    if not timed:
+        return ""
+    header = ["benchmark", "model", "steps", "tokens read, exact", "tokens read, prefill"]
+    header += ["first token, exact (s)", "first token, prefill (s)"]
+    header += ["cache with old responses (GB)", "cache without (GB)"]
+    lines = ["", "Restoring a cache after an eviction, medians over the timed steps:", ""]
+    lines += [f"| {' | '.join(header)} |", f"|{' --- |' * len(header)}"]
+    warm = []
+    for entry in timed:
+        steps, cache = entry["steps"], entry["cache_bytes"]
+        cells = [entry["benchmark"], entry["model"], str(len(steps))]
+        for field, shown in (("prompt_tokens", "{:.0f}"), ("seconds", "{:.2f}")):
+            for case in CASES:
+                median = statistics.median(step["cases"][case][field] for step in steps)
+                cells.append(shown.format(median))
+        for kept in ("PSON", "PSN"):
+            sizes = [cache_size(sum(step["tokens"][s] for s in kept), cache) for step in steps]
+            cells.append(f"{statistics.median(sizes) / 1e9:.2f}")
+        lines.append(f"| {' | '.join(cells)} |")
+        # A request that found a cache did not measure a restore.
+        found = sum(
+            case["cached_tokens"] > 0.01 * case["prompt_tokens"]
+            for step in steps
+            for case in step["cases"].values()
+        )
+        if found:
+            warm.append(f"- {entry['benchmark']}, {entry['model']}: {found} timed requests")
+    lines += ["", "Exact: the whole prompt is read, and the old tool responses are dropped again."]
+    lines += ["Prefill: the prompt without them is read. One request at a time, on an empty cache."]
+    if warm:
+        lines += ["", "The cache was not empty, so these times are too short:", "", *warm]
+    return "\n".join(lines) + "\n"
+
+
+def plot_latency(timed: list[dict], models: list[str], out: Path) -> None:
+    """Plot the time to the first token against the length of the prompt.
+
+    Args:
+        timed: The timed restores from `load_latency`.
+        models: All models, in the order of their colors.
+        out: The files to write, without a suffix.
+    """
+    figure, axes = _panels(timed, 3.6, 2.9)
+    for entry in timed:
+        axis, style = axes[entry["benchmark"]], _style(models, entry["model"])
+        lengths = [sum(step["tokens"].values()) / 1000 for step in entry["steps"]]
+        # The markers of the second case are hollow, since many points hide a dashed line.
+        for case, look in zip(CASES, ({}, {"markerfacecolor": "white"}), strict=True):
+            seconds = [step["cases"][case]["seconds"] for step in entry["steps"]]
+            label = style | {"label": "_nolegend_" if look else style["label"]}
+            axis.plot(lengths, seconds, linewidth=1.5, markersize=4, **label, **look)
+    for axis in axes.values():
+        axis.grid(axis="y", color=GRID, linewidth=0.8)
+        axis.set_xlabel("tokens in the prompt (thousands)", color=SECONDARY)
+        axis.set_ylim(bottom=0)
+    label = "seconds to the first token\nfilled: exact restore, hollow: prefill"
+    next(iter(axes.values())).set_ylabel(label, color=SECONDARY)
+    _save(figure, axes, models, out)
+
+
 def _panels(reports: list[dict], width: float, height: float):
     """Create a figure with one panel per benchmark.
 
     Args:
-        reports: The reports from `load_reports`.
+        reports: The reports from `load_reports`, or anything else with a `benchmark`.
         width: The width of one panel in inches.
         height: The height of the figure in inches.
 
@@ -382,7 +508,10 @@ def main(arguments: list[str] | None = None) -> None:
     out = args.run / "summary"
     out.mkdir(exist_ok=True)
     write_csv(reports, out / "summary.csv")
-    text = make_markdown(reports)
+    timed = load_latency(args.run)
+    if timed:
+        write_latency_csv(timed, out / "latency.csv")
+    text = make_markdown(reports) + latency_markdown(timed)
     (out / "summary.md").write_text(text, encoding="utf-8")
     print(text)
     models = sorted({report["model"] for report in reports})
@@ -392,4 +521,6 @@ def main(arguments: list[str] | None = None) -> None:
         plot_parts(reports, models, out / "parts")
         plot_restore(reports, models, out / "restore")
         plot_depth(reports, models, out / "depth")
+        if timed:
+            plot_latency(timed, models, out / "latency")
     print(f"Written to {out}")

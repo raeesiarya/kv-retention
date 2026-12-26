@@ -94,7 +94,7 @@ def sample_step(
     return {condition.name: done[condition.key] for condition in conditions}
 
 
-def _akv_version() -> str:
+def akv_version() -> str:
     """Read the commit of the submodule with AKV.
 
     Returns:
@@ -159,7 +159,7 @@ def measure_run(
         "context_limit": context_limit,
         "analyses": sorted(analyses),
         "steps_per_task": steps_per_task,
-        "versions": {"akv": _akv_version(), "python": platform.python_version()},
+        "versions": {"akv": akv_version(), "python": platform.python_version()},
     }
     start_results(out, config)
     # Builds the compiler once, before the threads need it.

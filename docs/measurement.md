@@ -59,3 +59,16 @@ The server runs the code of AKV. One small patch, `third_party/akv-gpt-oss-a100.
 - The known tasks report how often each condition submits the right code. In the `latent` task the agent has read the code and only wrote that it will submit it. Its result is not known in advance: if `Kv` is right more often than `Text`, the model carries the code in the cache of its own message.
 
 Large deviations print a warning next to the results, which changes no result.
+
+## Restoring a cache
+
+The distances say how much the action changes. `kv-retention latency` measures what a server pays for it, in the case where the old tool responses were dropped and the cache was then evicted:
+
+- `exact`: the server restores the cache of `Kv`. It reads the whole prompt again and drops the old tool responses as before. A copy of the cache on another device would avoid this, and is not measured.
+- `prefill`: the server reads the prompt without the old tool responses, as an ordinary request. This gives the cache of `Text` at contiguous positions (`text_contiguous`).
+
+For each case the time to the first token is the time of a request that generates one token. The cache of the server is emptied before every request, one request runs at a time, and every request is timed 5 times. The 30 steps are spread by rank over the prompt lengths of all steps with old tool responses. The server also counts the tokens of the prompt and those it found in a cache, which has to be 0 here.
+
+The summary reports the medians, the times against the prompt length (`latency.*`), and the size of the cache with and without the old tool responses. The size is not measured. It is the number of tokens times the bytes that one token takes, from `config.json` of the model: a key and a value per layer and head, at the number format of the model. Layers with sliding attention, half of those in gpt-oss, only keep their window.
+
+The times are those of one machine. The numbers of tokens and the sizes do not depend on it.

@@ -227,7 +227,7 @@ def test_the_whole_run_and_a_second_start(world, capsys):
     assert world.start() == [
         *("start akv", "known"),
         *RECORDED,
-        *("start akv", "measure"),
+        *("start akv", "measure", "latency"),
         *("report", "summary"),
     ]
     out = capsys.readouterr().out
@@ -239,7 +239,7 @@ def test_the_whole_run_and_a_second_start(world, capsys):
         *("start-akv-gpt-oss-20b", "known-gpt-oss-20b"),
         *("start-vllm-gpt-oss-20b", "start-proxy-fake-gpt-oss-20b"),
         *("record-fake-gpt-oss-20b", "check-fake-gpt-oss-20b"),
-        *("start-akv-gpt-oss-20b", "measure-fake-gpt-oss-20b"),
+        *("start-akv-gpt-oss-20b", "measure-fake-gpt-oss-20b", "latency-fake-gpt-oss-20b"),
         *("report-fake-gpt-oss-20b", "summary"),
     ]
     (command,) = (world.out / "commands").glob("*.json")
@@ -263,7 +263,10 @@ def test_a_failed_step_is_repeated(world):
     with pytest.raises(SystemExit, match=r"measure-fake-gpt-oss-20b failed(.|\n)*is wrong"):
         world.start()
     world.write()
-    assert world.start() == ["start akv", "measure", "report", "summary"]
+    assert world.start() == ["start akv", "measure", "latency", "report", "summary"]
+    # A step that is added to a finished run starts the server for itself only.
+    (world.out / "done" / "latency-fake-gpt-oss-20b").unlink()
+    assert world.start() == ["start akv", "latency", "report", "summary"]
 
 
 def test_known_tasks_stop_the_run(world):
@@ -369,6 +372,8 @@ def test_a_dry_run(monkeypatch, capsys, tmp_path):
     assert sum("swebench.harness.run_evaluation" in line for line in lines) == 3
     measured = [line for line in lines if line.startswith("kv-retention measure")]
     assert len(measured) == 6 and all("--workers 12" in line for line in measured)
+    timed = [line for line in lines if line.startswith("kv-retention latency")]
+    assert len(timed) == 6 and all("/latency/" in line for line in timed)
     known = [line for line in lines if line.startswith("kv-retention known")]
     assert len(known) == 3 and all("--workers 12" in line for line in known)
     assert not any("evaluate-browsecomp" in line for line in lines)

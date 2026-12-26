@@ -1,7 +1,7 @@
 """Run the whole experiment with one command.
 
-This starts the servers, records the agents, measures in AKV, evaluates the tasks and writes
-the reports.
+This starts the servers, records the agents, measures in AKV, times the restore of a cache,
+evaluates the tasks and writes the reports.
 
     kv-retention run --models gpt-oss-20b --tasks 5 --name pilot
     kv-retention run --models gpt-oss-20b --tasks 5 --name pilot --dry-run
@@ -210,10 +210,14 @@ class Experiment:
             with self._vllm():
                 for benchmark in pending:
                     self._record(benchmark)
-        if pending := self._pending("measure"):
+        measure, latency = self._pending("measure"), self._pending("latency")
+        if measure or latency:
             with self._akv():
-                for benchmark in pending:
+                for benchmark in measure:
                     self._measure(benchmark)
+                # Afterwards and alone: a request is timed while nothing else runs.
+                for benchmark in latency:
+                    self._latency(benchmark)
         for benchmark in self._pending("evaluate"):
             self._evaluate(benchmark)
         if "report" in self.args.steps:
@@ -287,6 +291,18 @@ class Experiment:
         arguments += ["--analyses", *self.args.analyses]
         self.runner.run(f"measure-{name}", own_command("measure", *arguments))
         self._finish(f"measure-{name}")
+
+    def _latency(self, benchmark: Benchmark) -> None:
+        """Time the restore of a cache on steps of a benchmark. AKV has to run.
+
+        Args:
+            benchmark: The benchmark to run.
+        """
+        name = f"{benchmark.name}-{self.model.label}"
+        arguments = [self._trajectories(benchmark), self.out / "latency" / name]
+        arguments += ["--server", f"http://localhost:{self.args.akv_port}"]
+        self.runner.run(f"latency-{name}", own_command("latency", *arguments))
+        self._finish(f"latency-{name}")
 
     def _evaluate(self, benchmark: Benchmark) -> None:
         """Evaluate the tasks of a benchmark, and store the outcomes.

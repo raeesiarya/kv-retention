@@ -91,6 +91,7 @@ class FakeAkv:
             answer: Gives the answer to the visible tokens and the number of the draw.
         """
         self.requests, self.failures = [], 0
+        self.flushes, self.cached = 0, False  # whether a request ran since the cache was emptied
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -99,8 +100,17 @@ class FakeAkv:
                 self.reply(200, {"model_path": name})
 
             def do_POST(self):
-                """Answer a request, or fail if a failure was asked for."""
-                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                """Answer a request, empty the cache, or fail if a failure was asked for."""
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                if self.path.startswith("/flush_cache"):
+                    if fake.failures:
+                        fake.failures -= 1
+                        self.reply(400, "requests are running")
+                        return
+                    fake.flushes, fake.cached = fake.flushes + 1, False
+                    self.reply(200, "Cache flushed.")
+                    return
+                request = json.loads(body)
                 fake.requests.append(request)
                 if fake.failures:
                     fake.failures -= 1
@@ -110,7 +120,13 @@ class FakeAkv:
                 if "context_program" in request:
                     ids = ids[decoded(request).layout.keep_mask.numpy()]
                 n = request["sampling_params"]["n"]
-                self.reply(200, [answer(ids, i) for i in range(n)])
+                answers = [answer(ids, i) for i in range(n)]
+                prompt = len(request["input_ids"])
+                for item in answers:
+                    counted = {"prompt_tokens": prompt, "cached_tokens": prompt * fake.cached}
+                    item["meta_info"] |= counted
+                fake.cached = True
+                self.reply(200, answers)
 
             def reply(self, status, body):
                 """Send a response.

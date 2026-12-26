@@ -9,8 +9,9 @@ For every model, `run` does these steps. `--steps` chooses some of them.
 1. `known`: AKV runs tasks with a known answer. The run stops if `Full` mostly fails them, or if `New` solves tasks that it cannot solve without the code. `--ignore-known` goes on.
 2. `record`: vLLM serves the agents of the benchmarks. The tasks are a random part of each benchmark, always the same one, and more tasks contain the ones of fewer tasks. Data that is missing is downloaded.
 3. `measure`: AKV measures every step. `--steps-per-task 10` measures 10 random steps of every task instead, which is much cheaper.
-4. `evaluate`: the official evaluation of SWE-bench tells which tasks were solved. It needs Docker and no GPU. It can also run later, with `--steps evaluate report`. The answers for BrowseComp-Plus are not evaluated, since its judge is a model that needs a large GPU. Their outcome is `unknown` in the report.
-5. `report`: tables for every benchmark and model, and a comparison of all of them.
+4. `latency`: AKV times the restore of a cache after an eviction, on 30 steps per benchmark. It runs alone on the server, after the measurement. See [the measurement](measurement.md#restoring-a-cache).
+5. `evaluate`: the official evaluation of SWE-bench tells which tasks were solved. It needs Docker and no GPU. It can also run later, with `--steps evaluate report`. The answers for BrowseComp-Plus are not evaluated, since its judge is a model that needs a large GPU. Their outcome is `unknown` in the report.
+6. `report`: tables for every benchmark and model, and a comparison of all of them.
 
 ## Results
 
@@ -18,6 +19,7 @@ For every model, `run` does these steps. `--steps` chooses some of them.
 results/NAME/
   summary/        summary.md, summary.csv and the figures, over all models and benchmarks
   results/        one directory per benchmark and model: report.json, report.csv, one file per step
+  latency/        one directory per benchmark and model: one file per timed step
   trajectories/   the recorded model calls
   known-MODEL.json
   agents/ evaluation/   the output of the agents and of the evaluation

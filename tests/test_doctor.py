@@ -18,6 +18,7 @@ def test_doctor(monkeypatch, capsys):
     assert "MISSING  Docker" in out and "MISSING  NVIDIA GPU" in out
     assert "Java" not in out and "cargo" not in out
     assert doctor.requirements(["report"], []) == ["uv"]
+    assert doctor.requirements(["latency"], []) == doctor.requirements(["measure"], [])
     assert doctor.java_version("javac 21.0.2") == 21
     assert doctor.java_version("javac 1.8.0_351") == 8
 

@@ -8,6 +8,7 @@ exactly the recorded one, and no chat template is rendered again.
 
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -215,6 +216,15 @@ class Output:
     logprobs: list[float]
 
 
+@dataclass(frozen=True)
+class Timing:
+    """How long the server took until the first token of a request."""
+
+    seconds: float
+    prompt_tokens: int
+    cached_tokens: int  # tokens of the prompt that the server did not have to process
+
+
 class Akv:
     """A client for a running server (kv-retention serve akv)."""
 
@@ -256,6 +266,37 @@ class Akv:
             raise ServerError(f"{len(answers)} outputs instead of {params['n']}")
         return [self._output(answer, params["stop_token_ids"]) for answer in answers]
 
+    def first_token(self, request: dict, params: dict) -> Timing:
+        """Time a request that generates one token, which is the time to its first token.
+
+        Args:
+            request: The prompt from `make_request`.
+            params: The settings from `sampling_params`. One output of one token is drawn.
+
+        Returns:
+            The seconds as this client saw them, and the tokens that the server counted.
+
+        Raises:
+            ServerError: If the server fails.
+        """
+        body = request | {"sampling_params": params | {"max_new_tokens": 1, "n": 1}}
+        started = time.perf_counter()
+        answer = self._call("/generate", body)
+        seconds = time.perf_counter() - started
+        meta = (answer[0] if isinstance(answer, list) else answer)["meta_info"]
+        return Timing(seconds, int(meta["prompt_tokens"]), int(meta["cached_tokens"]))
+
+    def flush(self, patience: float = 60) -> None:
+        """Empty the cache of the server, so that the next request finds nothing.
+
+        Args:
+            patience: Seconds that the server may wait until no request runs.
+
+        Raises:
+            ServerError: If the server refuses, which it does while a request runs.
+        """
+        self._send(f"/flush_cache?timeout={patience:g}", b"")
+
     @staticmethod
     def _output(answer: dict, stop_ids: list[int]) -> Output:
         """Read one output from an answer.
@@ -285,7 +326,7 @@ class Akv:
         return Output(ids, reason["type"] == "stop", logprobs)
 
     def _call(self, path: str, body: dict | None = None) -> dict:
-        """Send a request to the server.
+        """Send a request to the server, and read its answer as JSON.
 
         Args:
             path: The path of the request.
@@ -295,16 +336,34 @@ class Akv:
             The answer.
 
         Raises:
+            ServerError: If the server cannot be reached, reports an error or answers no JSON.
+        """
+        answer = self._send(path, None if body is None else json.dumps(body).encode())
+        try:
+            return json.loads(answer)
+        except ValueError as error:
+            raise ServerError(f"the server failed: {error}") from error
+
+    def _send(self, path: str, data: bytes | None) -> bytes:
+        """Send a request to the server.
+
+        Args:
+            path: The path of the request.
+            data: The content. A GET request is sent if None.
+
+        Returns:
+            The answer as it came.
+
+        Raises:
             ServerError: If the server cannot be reached or reports an error.
         """
-        data = None if body is None else json.dumps(body).encode()
         headers = {"Content-Type": "application/json"}
         request = urllib.request.Request(self.url + path, data=data, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                return json.load(response)
+                return response.read()
         except urllib.error.HTTPError as error:
             message = error.read().decode(errors="replace")
             raise ServerError(f"HTTP {error.code}: {message}") from error
-        except (OSError, ValueError) as error:
+        except OSError as error:
             raise ServerError(f"the server failed: {error}") from error

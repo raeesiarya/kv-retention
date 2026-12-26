@@ -17,6 +17,7 @@ COMMANDS = {
     "check": ("trajectories.check", "check recorded trajectories"),
     "known": ("calibration.known", "run the tasks with a known answer"),
     "measure": ("measure.command", "measure the steps of recorded trajectories"),
+    "latency": ("measure.latency", "time the restore of a cache after an eviction"),
     "report": ("analysis.report", "tables of one benchmark and model"),
     "times": ("times", "how long a run took, and what it cost"),
     "summary": ("analysis.summary", "tables and figures of a whole run"),

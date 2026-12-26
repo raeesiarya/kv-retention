@@ -43,7 +43,7 @@ uv run kv-retention run --models gpt-oss-20b --tasks 5 --name pilot --dry-run  #
 uv run kv-retention run --models gpt-oss-20b --tasks 5 --name pilot
 ```
 
-This starts the servers, runs the agents, measures every step, evaluates the tasks and writes the reports. The same command continues an interrupted run. The results are in `results/pilot`, and `summary/summary.md` is the place to start.
+This starts the servers, runs the agents, measures every step, times the restore of a cache, evaluates the tasks and writes the reports. The same command continues an interrupted run. The results are in `results/pilot`, and `summary/summary.md` is the place to start.
 
 `scripts/paper.sh` runs the models, benchmarks and tasks of the paper, and with `--background` first it goes on after you log out. A model is a file in `configs/models`, and a benchmark is a file in `src/kv_retention/benchmarks`.
 

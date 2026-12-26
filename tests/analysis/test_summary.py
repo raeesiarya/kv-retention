@@ -61,6 +61,57 @@ def make_run(root, models, benchmarks=("browsecomp", "swebench"), depths=(1, 2, 
     return root
 
 
+def add_latency(root, name, cached=0):
+    """Write three timed steps of a benchmark and model, with prompts of 10 to 30 thousand tokens.
+
+    Args:
+        root: Directory of the run, from `make_run`.
+        name: The benchmark and the model, as in the name of their directory.
+        cached: The tokens that one request found in the cache.
+    """
+    out = root / "latency" / name
+    cache = {"full": 100_000, "sliding": 100_000, "window": 100}
+    config = {"run": f"../../trajectories/{name}", "cache_bytes": cache}
+    (out / "t").mkdir(parents=True)
+    (out / "config.json").write_text(json.dumps(config))
+    for index, old in enumerate((4000, 14000, 24000)):
+        tokens = {"P": 1000, "S": 4000, "O": old, "N": 1000}
+        full = sum(tokens.values())
+        exact = {"prompt_tokens": full, "seconds": [full / 2000, full / 1000, 99]}
+        prefill = {"prompt_tokens": 6000, "seconds": [2.0, 1.0, 3.0], "cached_tokens": [0, 0, 0]}
+        exact["cached_tokens"] = [0, cached if index else 0, 0]
+        step = {"task": "t", "step": index, "tokens": tokens}
+        step["cases"] = {"exact": exact, "prefill": prefill}
+        (out / "t" / f"{index:04d}.json").write_text(json.dumps(step))
+
+
+def test_summary_of_the_timed_restores(tmp_path, capsys):
+    """Add the times, the tokens read and the size of the cache for what was timed.
+
+    Args:
+        tmp_path: A directory for this test.
+        capsys: Captures what is printed.
+    """
+    run = make_run(tmp_path, ["gpt-oss-20b", "other"])
+    summary.main([str(run)])
+    assert "Restoring a cache" not in capsys.readouterr().out
+    assert not (run / "summary/latency.csv").exists()
+    add_latency(run, "swebench-gpt-oss-20b")
+    add_latency(run, "browsecomp-other", cached=5000)
+    summary.main([str(run)])
+    out = capsys.readouterr().out
+    # Medians: 20000 and 6000 tokens, 20 and 2 seconds, and 2.01 and 0.61 GB of cache.
+    row = "| swebench | gpt-oss-20b | 3 | 20000 | 6000 | 20.00 | 2.00 | 2.01 | 0.61 |"
+    assert row in out and "The cache was not empty" in out
+    assert "- browsecomp, other: 2 timed requests" in out
+    assert "- swebench, gpt-oss-20b: 2 timed" not in out
+    with (run / "summary/latency.csv").open() as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == 2 * 3 * 2
+    assert rows[0] | {"case": "exact", "O": "4000", "seconds": "10.0"} == rows[0]
+    assert (run / "summary/latency.pdf").stat().st_size > 1000
+
+
 def test_summary(tmp_path, capsys):
     """Write the tables and all figures of two models on two benchmarks.
 
