@@ -30,11 +30,11 @@ The context of an agent grows with every tool response. To save GPU memory, serv
 ```bash
 git clone --recurse-submodules https://github.com/raeesiarya/kv-retention.git
 cd kv-retention
-scripts/setup.sh           # on a GPU machine with Ubuntu: installs everything, also CUDA
+scripts/setup.sh           # on a GPU machine with Ubuntu: installs everything, also CUDA and the servers
 uv sync                    # elsewhere, for reports and figures only
 ```
 
-`uv run --extra gpu kv-retention doctor` shows what a machine is still missing.
+`uv run --extra gpu kv-retention doctor` shows what a machine is still missing. After `scripts/setup.sh`, `scripts/paper.sh` runs in the same terminal. For other commands, such as `uv`, open a new terminal or run `source scripts/environment.sh`.
 
 ## Run
 
@@ -45,7 +45,7 @@ uv run kv-retention run --models gpt-oss-20b --tasks 5 --name pilot
 
 This starts the servers, runs the agents, measures every step, evaluates the tasks and writes the reports. The same command continues an interrupted run. The results are in `results/pilot`, and `summary/summary.md` is the place to start.
 
-`scripts/paper.sh --tasks N` runs the models and benchmarks of the paper, and with `--background` first it goes on after you log out. A model is a file in `configs/models`, and a benchmark is a file in `src/kv_retention/benchmarks`.
+`scripts/paper.sh` runs the models, benchmarks and tasks of the paper, and with `--background` first it goes on after you log out. A model is a file in `configs/models`, and a benchmark is a file in `src/kv_retention/benchmarks`.
 
 ## Copy the results from the GPU machine
 

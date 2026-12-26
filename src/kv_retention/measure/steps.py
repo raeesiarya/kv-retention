@@ -80,7 +80,7 @@ def _call_label(name: str, arguments: str) -> str:
         return name
 
 
-def step_conditions(call: ModelCall, random, analyses) -> list[Condition]:
+def step_conditions(call: ModelCall, analyses) -> list[Condition]:
     """Build everything that is measured at one step.
 
     Depth and the rolling cache are about old tool responses, so a step without any has the four
@@ -88,14 +88,13 @@ def step_conditions(call: ModelCall, random, analyses) -> list[Condition]:
 
     Args:
         call: The recorded step.
-        random: The source of the random control.
         analyses: Names from `ANALYSES`.
 
     Returns:
         The conditions. Some of them can be the same computation.
     """
     source, turn = call.source, call.turn
-    conditions = four_conditions(source) + control_conditions(source, random)
+    conditions = four_conditions(source) + control_conditions(source)
     if (source == Source.OLD_TOOL).any():
         if "depth" in analyses:
             conditions += depth_conditions(source, turn)
@@ -140,20 +139,6 @@ def chosen_steps(trajectory: Trajectory, count: int | None, seed: int) -> list[i
     digest = hashlib.sha256(f"steps/{seed}/{trajectory.task_id}".encode()).digest()
     random = np.random.default_rng(int.from_bytes(digest[:16], "big"))
     return sorted(int(i) for i in random.permutation(useful)[:count])
-
-
-def control_random(seed: int, name: str) -> np.random.Generator:
-    """Create the source of the random control of one step.
-
-    Args:
-        seed: The seed of the measurement.
-        name: The name of the step, so that every step has its own source.
-
-    Returns:
-        The random generator.
-    """
-    digest = hashlib.sha256(f"control/{seed}/{name}".encode()).digest()
-    return np.random.default_rng(int.from_bytes(digest[:16], "big"))
 
 
 def output_limit(call: ModelCall, max_tokens: int, context_limit: int) -> int:

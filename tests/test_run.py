@@ -409,10 +409,12 @@ def test_arguments():
 
 
 def test_the_script_of_the_paper():
-    """Check that the options in scripts/paper.sh are valid."""
+    """Check that the options in scripts/paper.sh are valid, for each of its models."""
     script = (paths.ROOT / "scripts/paper.sh").read_text()
-    command = script.split("kv-retention run", 2)[2].replace("\\\n", " ").replace('"$@"', "")
-    args = run.parse_arguments([*shlex.split(command), "--tasks", "5"])
-    names = ["gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507", "Tongyi-DeepResearch-30B-A3B"]
-    assert [m.label for m in args.models] == names
-    assert args.name == "paper" and len(args.benchmarks) == 2
+    options = script.split("kv-retention run", 2)[2].split('"$@"')[0].replace("\\\n", " ")
+    models = script.split("for model in ", 1)[1].split(";", 1)[0].split()
+    assert models == ["gpt-oss-20b", "Qwen3-30B-A3B-Thinking-2507", "Tongyi-DeepResearch-30B-A3B"]
+    for model in models:
+        args = run.parse_arguments([*shlex.split(options), "--models", model])
+        assert [m.label for m in args.models] == [model]
+        assert (args.name, args.tasks, len(args.benchmarks)) == ("paper", 25, 2)

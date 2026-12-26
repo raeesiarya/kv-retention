@@ -23,7 +23,7 @@ def test_server_commands(tmp_path):
     assert "--reasoning-parser openai_gptoss --seed 1" in " ".join(command)
     command = akv_command(model, 1234, 4096, tmp_path, ["--tp-size", "2"])
     assert f"--model-path {GPT_OSS} --port 1234 --context-length 4096" in " ".join(command)
-    assert command[-2:] == ["--tp-size", "2"]
+    assert command[-3:] == ["--disable-drop-aware-eviction", "--tp-size", "2"]
 
 
 def test_akv_finds_the_programs_of_its_environment(tmp_path, monkeypatch):
@@ -47,6 +47,45 @@ def test_akv_finds_the_programs_of_its_environment(tmp_path, monkeypatch):
     assert variables["PATH"].endswith(os.environ["PATH"])
     serve.main(["vllm", "gpt-oss-20b"])
     assert started[1][2] == dict(os.environ)
+
+
+def test_akv_does_not_stop_on_its_count_of_pages(tmp_path, monkeypatch):
+    """Tell SGLang to warn about its count of cache pages, unless the user said otherwise.
+
+    Args:
+        tmp_path: A directory for this test.
+        monkeypatch: Replaces attributes for this test.
+    """
+    name = "SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE"
+    started = []
+    monkeypatch.setattr(serve, "install_akv", lambda environment: None)
+    monkeypatch.setattr(os, "execvpe", lambda *arguments: started.append(arguments[2]))
+    monkeypatch.delenv(name, raising=False)
+    serve.main(["akv", "gpt-oss-20b", "--data-dir", str(tmp_path)])
+    monkeypatch.setenv(name, "true")
+    serve.main(["akv", "gpt-oss-20b", "--data-dir", str(tmp_path)])
+    assert [variables[name] for variables in started] == ["false", "true"]
+
+
+def test_install_only(tmp_path, monkeypatch, capsys):
+    """Install a server without starting it, and ask for a model otherwise.
+
+    Args:
+        tmp_path: A directory for this test.
+        monkeypatch: Replaces attributes for this test.
+        capsys: Captures what is printed.
+    """
+    installed, ran = [], []
+    monkeypatch.setattr(serve, "install_akv", installed.append)
+    monkeypatch.setattr(subprocess, "run", lambda command, **options: ran.append(command))
+    monkeypatch.setattr(os, "execvpe", lambda *arguments: pytest.fail("a server was started"))
+    serve.main(["akv", "--install", "--data-dir", str(tmp_path)])
+    assert installed == [tmp_path.resolve() / "akv-environment"]
+    serve.main(["vllm", "--install", "--vllm-version", "9.9"])
+    assert ran == [["uvx", "--from", "vllm==9.9", "vllm", "--help"]]
+    with pytest.raises(SystemExit):
+        serve.main(["akv"])
+    assert "a model is needed" in capsys.readouterr().err
 
 
 def test_the_speed_patch_is_applied_once(tmp_path):

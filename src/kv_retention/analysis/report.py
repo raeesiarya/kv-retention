@@ -110,11 +110,6 @@ def warnings(main: dict, known: dict | None) -> list[str]:
     again = values.get("distance_full_again")
     if again and again["estimate"] > WARN_ERROR:
         found.append("Full differs from an ordinary request of Full (distance_full_again)")
-    control = values.get("control_distance")
-    if control and (control["interval"] is None or control["interval"][0] <= 0):
-        found.append(
-            "dropping random tokens is not clearly worse than dropping O_t (control_distance)"
-        )
     malformed = values.get("malformed_full")
     if malformed and malformed["estimate"] > WARN_ERROR:
         found.append(f"{malformed['estimate']:.1%} of the actions of Full are malformed")
@@ -233,7 +228,6 @@ def main(arguments: list[str] | None = None) -> None:
         "Depth and rolling cache": [n for n in result["estimates"] if n.startswith(distances)],
         "Calibration": (
             "distance_full_again",
-            "control_distance",
             "position_distance",
         ),
         "Memory": ("pi_old", "pi_old_without_harness"),

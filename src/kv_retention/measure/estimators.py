@@ -11,7 +11,7 @@ add up the sums of the trajectories it draws.
 import numpy as np
 
 from kv_retention.actions.similarity import identical, word_similarity
-from kv_retention.calibration.controls import POSITIONS, RANDOM
+from kv_retention.calibration.controls import POSITIONS
 
 # How much closer to Full each part of the context brings the distribution of the action. The
 # three sum to the distance of New.
@@ -117,7 +117,6 @@ def derive(total: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         result[f"{prefix}nu_distance"] = own - mean[f"_{prefix}restore"]
         for part, (without, with_) in PARTS.items():
             result[prefix + part] = result[distance + without] - result[distance + with_]
-        result[f"{prefix}control_distance"] = result[distance + RANDOM] - result[distance + "kv"]
         result[f"{prefix}position_distance"] = (
             result[distance + POSITIONS] - result[distance + "text"]
         )

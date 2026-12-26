@@ -22,7 +22,6 @@ from kv_retention.measure.steps import (
     ANALYSES,
     Answers,
     chosen_steps,
-    control_random,
     describe_step,
     output_limit,
     step_conditions,
@@ -132,7 +131,7 @@ def measure_run(
         settings: The settings of the model.
         answers: Normalizes an answer in plain text, see `Benchmark.answers`.
         draws: The number of independent outputs per condition.
-        seed: The seed of the random control and of the chosen steps.
+        seed: The seed of the chosen steps.
         max_tokens: The limit of one output.
         context_limit: The limit of the prompt and the output together.
         analyses: Names from `ANALYSES`.
@@ -155,7 +154,7 @@ def measure_run(
         "system": "akv",
         "answers": answers is not None,
         "draws": draws,
-        "seed": seed,  # of the control and the chosen steps. The server draws its own noise.
+        "seed": seed,  # of the chosen steps. The server draws its own noise.
         "max_tokens": max_tokens,
         "context_limit": context_limit,
         "analyses": sorted(analyses),
@@ -176,9 +175,7 @@ def measure_run(
         Returns:
             The conditions.
         """
-        call = trajectory.steps[index]
-        random = control_random(seed, f"{run.name}/{trajectory.task_id}/{call.index}")
-        return step_conditions(call, random, analyses)
+        return step_conditions(trajectory.steps[index], analyses)
 
     def condition_done() -> None:
         """Move the progress bar on. The threads take turns."""

@@ -60,6 +60,7 @@ The log probabilities are those of the condition that generated the output, with
 `kv-retention doctor` shows what is missing. With `--steps` and `--benchmarks` it only checks what these need.
 
 - Several GPUs: `--vllm-options="--tensor-parallel-size 2" --akv-options="--tp-size 2"`
+- AKV always starts with `--disable-drop-aware-eviction`, and with the check of SGLang on its count of cache pages set to warn. Without them the server stopped during long runs. The reasons are in `serving/serve.py`.
 - A GPU that is not busy during the measurement: a higher `--measure-workers`. It does not change the results, and can differ between two starts of the same run. Above 8, the known tasks use it too.
 - Another disk: `--data-dir /big/disk` for the downloads, `--results-dir` for the results
 - Ports in use: `--vllm-port`, `--akv-port`, `--proxy-port`, `--search-port`

@@ -36,7 +36,7 @@ def test_programs_give_the_caches_of_the_conditions(model, prompt_ids, monkeypat
     """
     monkeypatch.setattr(c, "ROLLING", (1, 2, 3))
     conditions = four_conditions(SOURCE) + depth_conditions(SOURCE, TURN)[:2]
-    conditions += [*rolling_conditions(SOURCE, TURN), controls()[1]]
+    conditions += rolling_conditions(SOURCE, TURN)
     for condition, state in condition_states(model, prompt_ids, NEWEST, conditions):
         program = decoded(make_request(prompt_ids, NEWEST, condition))
         assert program.layout.keep_mask.tolist() == condition.visible.tolist()
@@ -52,7 +52,7 @@ def test_the_program_drops_what_the_visibility_says(prompt_ids):
     Args:
         prompt_ids: The token ids of the context `SOURCE`.
     """
-    for condition in [*four_conditions(SOURCE), controls()[1], *rolling_conditions(SOURCE, TURN)]:
+    for condition in [*four_conditions(SOURCE), *rolling_conditions(SOURCE, TURN)]:
         until = visible_until(condition, NEWEST)
         layout = compile_program(prompt_ids, until).layout
         found = np.full(len(SOURCE), NEVER)
@@ -79,7 +79,7 @@ def test_ordinary_requests(prompt_ids):
     Args:
         prompt_ids: The token ids of the context `SOURCE`.
     """
-    again, _, contiguous = controls()
+    again, contiguous = controls()
     assert make_request(prompt_ids, NEWEST, again) == {"input_ids": prompt_ids.tolist()}
     text = make_request(prompt_ids, NEWEST, contiguous)
     assert text == {"input_ids": prompt_ids[four_conditions(SOURCE)[1].visible].tolist()}

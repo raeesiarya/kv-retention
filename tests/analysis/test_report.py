@@ -71,8 +71,8 @@ def test_warnings():
     right["full"] = 0.1
     (found,) = warnings(good, {"answers": answers})
     assert "Full is right in only" in found
-    bad = result(full="aaaa", full_again="bbbb", random_control="aaaa")
+    bad = result(full="aaaa", full_again="bbbb")
     found = warnings(bad, {"answers": {}})
-    assert [w.split()[-1] for w in found] == ["(distance_full_again)", "(control_distance)"]
+    assert [w.split()[-1] for w in found] == ["(distance_full_again)"]
     unique = result(full="abcd")
     assert "(self_full)" in warnings(unique, {"answers": {}})[0]

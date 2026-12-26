@@ -32,7 +32,7 @@ def main(arguments: list[str] | None = None) -> None:
     add("run", type=Path, help="directory of the trajectories")
     add("out", type=Path, help="directory for the results")
     add("--draws", type=int, default=16, help="per condition")
-    add("--seed", type=int, default=0, help="of the random control and the chosen steps")
+    add("--seed", type=int, default=0, help="of the chosen steps")
     add("--steps-per-task", type=positive, help="random steps of every task (default: all)")
     add("--max-tokens", type=int, default=10_000, help="of one output")
     add("--context-length", type=int, default=CONTEXT_LENGTH)

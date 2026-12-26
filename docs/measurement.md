@@ -55,7 +55,6 @@ The server runs the code of AKV. One small patch, `third_party/akv-gpt-oss-a100.
 ## Calibration
 
 - `distance_full_again` compares `Full` with the ordinary request without a program, and has to be near 0.
-- `control_distance` is how much worse it is to drop `|O_t|` random tokens than `O_t`. It has to be positive.
 - `position_distance` is the effect of the shorter positions after text is removed.
 - The known tasks report how often each condition submits the right code. In the `latent` task the agent has read the code and only wrote that it will submit it. Its result is not known in advance: if `Kv` is right more often than `Text`, the model carries the code in the cache of its own message.
 

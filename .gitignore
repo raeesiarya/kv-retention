@@ -36,3 +36,6 @@ coverage.xml
 .vscode/*
 !.vscode/settings.json
 .ipynb_checkpoints/
+
+# Paper
+Characterizing-KV-Cache-Retention-in-Agentic-Large-Language-Model-Serving

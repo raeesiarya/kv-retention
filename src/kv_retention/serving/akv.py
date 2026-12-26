@@ -218,12 +218,13 @@ class Output:
 class Akv:
     """A client for a running server (kv-retention serve akv)."""
 
-    def __init__(self, url: str = "http://localhost:30000", timeout: float = 3600) -> None:
+    def __init__(self, url: str = "http://localhost:30000", timeout: float = 6 * 3600) -> None:
         """Create a client. Nothing is sent yet.
 
         Args:
             url: The address of the server.
-            timeout: Seconds that one request may take.
+            timeout: Seconds that one request may take. A request with outputs at the limit
+                takes hours on a busy server. A server that hangs stops itself much earlier.
         """
         self.url, self.timeout = url.rstrip("/"), timeout
 

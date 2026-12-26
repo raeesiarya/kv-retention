@@ -49,14 +49,13 @@ def tiny_model(kind: str, implementation: str | None = None):
     return model
 
 
-def controls(source=SOURCE, seed=0):
+def controls(source=SOURCE):
     """Build the control conditions.
 
     Args:
         source: The `Source` of every token.
-        seed: The seed of the random control.
 
     Returns:
-        The conditions for identity, the random control and positions.
+        The conditions for identity and positions.
     """
-    return control_conditions(source, np.random.default_rng(seed))
+    return control_conditions(source)

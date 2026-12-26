@@ -129,5 +129,5 @@ def test_parts_by_hand():
     # The cache brings the action to that of Full, and the text alone does not.
     assert [values[f"part_{x}"] for x in ("text", "cache", "responses")] == [0, 1, 0]
     assert values["nu_distance"] == 1 and values["distance_full_again"] == 0
-    assert (values["control_distance"], values["position_distance"]) == (1, -1)
+    assert values["position_distance"] == -1
     assert values["tool_part_cache"] == 0

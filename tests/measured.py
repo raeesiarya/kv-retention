@@ -4,7 +4,7 @@
 def make_step(task, *, more=None, **drawn):
     """Build a step with the given draws per condition, such as full="aab".
 
-    The others draw as Full, and the random control never does. All actions use the same tool.
+    The others draw as Full. All actions use the same tool.
 
     Args:
         task: The id of the task.
@@ -16,7 +16,7 @@ def make_step(task, *, more=None, **drawn):
     """
     full = drawn.get("full", "aa")
     names = ("new", "text", "kv", "full", "full_again", "text_contiguous")
-    draws = dict.fromkeys(names, full) | {"random_control": "z" * len(full)}
+    draws = dict.fromkeys(names, full)
     conditions = {
         name: {"actions": [["answer", str(x)] for x in values], "tools": ["bash:ls"] * len(values)}
         for name, values in (draws | drawn).items()

@@ -1,1 +1,1 @@
-"""The calibration checks: identity, random control, positions and known tasks."""
+"""The calibration checks: identity, positions and known tasks."""
